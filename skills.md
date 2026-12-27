@@ -114,3 +114,8 @@ emulator hardware, and the workflow that made the port work.
 - `6502_functional_test.bin` runs to `42 52 4b ff nvbdizc`.
 - `--warp` removes the frame-rate cap (`frame_rate()` returns `None`);
   in the Blood port it is accepted but not yet wired into `gui_on`.
+
+## Commodore 64 Programmers Reference Guide
+
+https://archive.org/details/c64-programmer-ref
+

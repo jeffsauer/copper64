@@ -1,0 +1,53 @@
+namespace copper64
+
+test "petcat print hi" {
+    // 10 PRINT "HI": link $080C (past terminator), num 10 LE, PRINT, "HI".
+    let prg = petcat_convert("10 PRINT \"HI\"\n")
+    assert prg == [0x01, 0x08, 0x0c, 0x08, 0x0a, 0x00, 0x99, 0x20, 0x22, 0x48, 0x49, 0x22, 0x00]
+}
+
+test "petcat loop" {
+    // Line 10: body FOR I=1 TO 10 (10 bytes), line size 15 -> link $0810.
+    let prg = petcat_convert("10 FOR I=1 TO 10\n20 NEXT I\n")
+    assert prg[0] == 0x01 && prg[1] == 0x08
+    assert prg[2] == 0x10 && prg[3] == 0x08 // link $0810
+    assert prg[4] == 0x0a && prg[5] == 0x00 // line 10 (LE)
+    assert prg[6] == 0x81 // FOR
+    assert prg[7] == 0x20 // space
+    assert prg[8] == 0x49 // I
+    assert prg[9] == 0xb2 // =
+    assert prg[10] == 0x31 // 1
+    assert prg[11] == 0x20 // space
+    assert prg[12] == 0xa4 // TO
+    assert prg[13] == 0x20
+    assert prg[14] == 0x31 && prg[15] == 0x30 // 10
+    assert prg[16] == 0x00 // terminator
+    assert prg[17] == 0x18 && prg[18] == 0x08 // last link $0818 (past terminator)
+    assert prg[19] == 0x14 && prg[20] == 0x00 // line 20 (LE)
+    assert prg[21] == 0x82 // NEXT
+}
+
+test "petcat rem and string" {
+    // REM body stays literal; string keeps case as PETSCII lowercase.
+    let prg = petcat_convert("10 REM hello\n20 PRINT \"aBc\"\n")
+    assert prg[6] == 0x8f // REM
+    assert prg[7] == 0x20 // space
+    assert prg[8] == 0xc8 && prg[9] == 0xc5 && prg[10] == 0xcc && prg[11] == 0xcc && prg[12] == 0xcf // hello
+    assert prg[18] == 0x99 // PRINT
+    assert prg[20] == 0x22 && prg[21] == 0xc1 && prg[22] == 0x42 && prg[23] == 0xc3 // "aBc"
+}
+
+test "petcat goto and print sharp" {
+    let prg = petcat_convert("10 PRINT#2,A$\n20 GOTO 10\n")
+    assert prg[6] == 0x98 // PRINT#
+    assert prg[7] == 0x32 // 2
+    assert prg[8] == 0x2c // ,
+    assert prg[9] == 0x41 && prg[10] == 0x24 // A$
+    assert prg[16] == 0x89 // GOTO
+}
+
+test "petcat skips blank lines" {
+    let prg = petcat_convert("\n10 PRINT 1\n\n")
+    assert prg.len() == 10
+    assert prg[6] == 0x99
+}

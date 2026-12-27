@@ -1,0 +1,158 @@
+namespace copper64
+
+// Embedded petcat: ASCII BASIC source -> tokenized Commodore BASIC .prg
+// (BASIC V2, load address $0801). Replaces the external `petcat` utility:
+// `petcat -w2 -l 0801` equivalent, written in Blood.
+//
+// Format per line: link address (LE, address of next line; for the last
+// line, the address just past the terminator), line number (LE), tokenized
+// text, $00 terminator. Keywords are
+// single token bytes $80-$CB; operators + - * / ^ > = < and AND/OR/NOT
+// are tokens too; string literals and REM bodies stay literal PETSCII.
+
+priv fn petscii(c: u8) -> u8 {
+    if c >= 97 && c <= 122 { c + 96 } else { c }
+}
+
+priv fn is_word_byte(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 36
+}
+
+// Keyword table, longest first so INPUT#/PRINT#/TAB(/SPC( and GOTO win
+// over INPUT/PRINT/TAB/SPC/GO. (keyword, token)
+priv fn petcat_keywords() -> [(str, u8); 76] {
+    [
+        ("RESTORE", 0x8c), ("RETURN", 0x8e), ("INPUT#", 0x84), ("PRINT#", 0x98),
+        ("GOSUB", 0x8d), ("PRINT", 0x99), ("INPUT", 0x85), ("GOTO", 0x89),
+        ("RIGHT$", 0xc9), ("LEFT$", 0xc8), ("CHR$", 0xc7), ("STR$", 0xc4),
+        ("MID$", 0xca), ("VERIFY", 0x95), ("CLOSE", 0xa0),
+        ("DEF", 0x96), ("POKE", 0x97), ("CONT", 0x9a), ("LIST", 0x9b),
+        ("OPEN", 0x9f), ("WAIT", 0x92), ("LOAD", 0x93), ("SAVE", 0x94),
+        ("NEXT", 0x82), ("DATA", 0x83), ("DIM", 0x86), ("READ", 0x87),
+        ("LET", 0x88), ("RUN", 0x8a), ("IF", 0x8b), ("REM", 0x8f),
+        ("STOP", 0x90), ("ON", 0x91), ("CLR", 0x9c), ("CMD", 0x9d),
+        ("SYS", 0x9e), ("GET", 0xa1), ("NEW", 0xa2), ("TAB(", 0xa3),
+        ("TO", 0xa4), ("FN", 0xa5), ("SPC(", 0xa6), ("THEN", 0xa7),
+        ("NOT", 0xa8), ("STEP", 0xa9), ("AND", 0xaf), ("OR", 0xb0),
+        ("SGN", 0xb4), ("INT", 0xb5), ("ABS", 0xb6), ("USR", 0xb7),
+        ("FRE", 0xb8), ("POS", 0xb9), ("SQR", 0xba), ("RND", 0xbb),
+        ("LOG", 0xbc), ("EXP", 0xbd), ("COS", 0xbe), ("SIN", 0xbf),
+        ("TAN", 0xc0), ("ATN", 0xc1), ("PEEK", 0xc2), ("LEN", 0xc3),
+        ("VAL", 0xc5), ("ASC", 0xc6), ("END", 0x80), ("FOR", 0x81),
+        ("GO", 0xcb), ("+", 0xaa), ("-", 0xab), ("*", 0xac), ("/", 0xad),
+        ("^", 0xae), (">", 0xb1), ("=", 0xb2), ("<", 0xb3),
+    ]
+}
+
+priv fn match_at(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() { return false }
+    for i in 0..word.len() {
+        let c = text.byte(at + i)
+        let w = word.byte(i)
+        if c != w && !(c >= 97 && c <= 122 && c - 32 == w) && !(c >= 65 && c <= 90 && c + 32 == w) {
+            return false
+        }
+    }
+    true
+}
+
+// Returns (token, consumed bytes) for a keyword at `at`, or .None.
+priv fn petcat_lookup(text: str, at: u64) -> Option<(u8, u64)> {
+    for (word, token) in petcat_keywords() {
+        if match_at(text, at, word) {
+            let after = at + word.len()
+            // Word boundary: next byte must not continue an identifier.
+            // Single-char operators (+ - * / ^ > = <) match regardless.
+            if word.len() > 1 && after < text.len() && is_word_byte(text.byte(after)) && !word.ends_with("(") && !word.ends_with("#") {
+                continue
+            }
+            return .Some((token, word.len()))
+        }
+    }
+    .None
+}
+
+priv fn petcat_tokenize_body(text: str) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let in_string = false
+    let in_rem = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if in_rem {
+            out.push(petscii(c))
+            i = i + 1
+        } else if in_string {
+            out.push(petscii(c))
+            if c == 34 { in_string = false }
+            i = i + 1
+        } else if c == 34 {
+            in_string = true
+            out.push(34)
+            i = i + 1
+        } else if petcat_lookup(text, i) is .Some((token, consumed)) {
+            out.push(token)
+            if token == 0x8f { in_rem = true }
+            i = i + consumed
+        } else {
+            out.push(petscii(c))
+            i = i + 1
+        }
+    }
+    out
+}
+
+// Parse "  10 <body>" -> (line number, tokenized body). .None for
+// blank lines or lines without a leading number.
+priv fn petcat_parse_line(line: str) -> Option<(u16, Vec<u8>)> {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) == 32 { i = i + 1 }
+    let start = i
+    while i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57 { i = i + 1 }
+    if i == start { return .None }
+    let num: u16 = 0
+    for j in start..i {
+        num = num * 10 + (line.byte(j) - 48).to_u16()
+    }
+    // Skip the rest of the line number's separator spaces.
+    while i < line.len() && line.byte(i) == 32 { i = i + 1 }
+    // Strip a trailing CR (CRLF files).
+    let end = line.len()
+    if end > i && line.byte(end - 1) == 13 { end = end - 1 }
+    let body = petcat_tokenize_body(line[i..end].clone())
+    .Some((num, body))
+}
+
+pub fn petcat_convert(text: str) -> Vec<u8> {
+    let parsed: Vec<(u16, Vec<u8>)> = Vec.new()
+    for line in text.split("\n") {
+        if petcat_parse_line(line) is .Some(p) {
+            parsed.push(p)
+        }
+    }
+    let out = Vec.new<u8>()
+    out.push(0x01)
+    out.push(0x08)
+    let addr: u16 = 0x0801
+    for idx in 0..parsed.len() {
+        let (num, body) = parsed[idx].clone()
+        let line_size = (2 + 2 + body.len() + 1).to_u16()
+        // Link = address of the next line, or just past the terminator for
+        // the last line (BASIC's executor end-test checks the link high
+        // byte, so $0000 would skip the first/last line).
+        let next = addr + line_size
+        out.push((next & 0xff).to_u8())
+        out.push(((next >> 8) & 0xff).to_u8())
+        // Line numbers are stored little-endian (low byte first).
+        out.push((num & 0xff).to_u8())
+        out.push(((num >> 8) & 0xff).to_u8())
+        for b in body { out.push(b) }
+        out.push(0)
+        addr = addr + line_size
+    }
+    out
+}
+
+pub fn petcat_convert_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    petcat_convert(std.text.from_utf8_lossy(std.sys.Fs.read(path)?))
+}

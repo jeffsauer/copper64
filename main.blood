@@ -38,6 +38,7 @@ OPTIONS:
         --sound-rate <sound-rate>          set sound sample rate in Hz [default: 44100]
         --sound-samples <sound-samples>    set sound buffer size in samples [default: 2048]
         --speed <speed>                    set speed of the emulator in percent of real time
+        --txt <txt>                        convert .txt BASIC source to .prg (embedded petcat) and load it
         --width <width>                    window width [default: 800]
 
 ARGS:
@@ -55,6 +56,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         let basic_path: str = "res/rom/basic.rom"
         let charset_path: str = "res/rom/characters.rom"
         let kernal_path: str = "res/rom/kernal.rom"
+        let txt_path: str = ""
         let end_opts: bool = false
         let i: u64 = 0
         while i < args.len() {
@@ -85,6 +87,9 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
             } else if !end_opts && arg == "--kernal" {
                 i = i + 1
                 if i < args.len() { kernal_path = args[i] }
+            } else if !end_opts && arg == "--txt" {
+                i = i + 1
+                if i < args.len() { txt_path = args[i] }
             } else if !end_opts && (arg == "--height" || arg == "--width" || arg == "--speed" || arg == "--sound-rate" || arg == "--sound-samples" || arg == "--dbg-address" || arg == "--rap-address" || arg == "--loglevel" || arg == "--log" || arg == "--joydev1" || arg == "--joydev2" || arg == "--jamaction" || arg == "--bp") {
                 i = i + 1
             } else if !end_opts && arg.starts_with("--") {
@@ -108,6 +113,10 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         let session = Session.new(c64, if console { .Quit } else { .Continue })
         if have_image {
             Session.open_image(mut session, image)?
+        }
+        if txt_path != "" {
+            // Embedded petcat: .txt source -> tokenized .prg -> load + autostart.
+            Session.open_prg(mut session, petcat_convert_file(txt_path)?)?
         }
         if console {
             while session.state is .Running {

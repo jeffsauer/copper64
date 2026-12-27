@@ -1,0 +1,74 @@
+namespace copper64
+
+pub fn diag_session() -> Session needs { std.sys.Fs } fails { std.sys.IoError } {
+    let config = Config.new_with_roms(system_model_from("ntsc") ?? SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 }, std.sys.Fs.read("res/rom/basic.rom")?, std.sys.Fs.read("res/rom/characters.rom")?, std.sys.Fs.read("res/rom/kernal.rom")?)
+    let c64 = C64.new(config)
+    C64.reset(mut c64, true)
+    Session.new(c64, .Continue)
+}
+
+pub fn screen_has(session: Session, seq: [u8]) -> bool {
+    for r in 0..25 {
+        for c in 0..(40 - seq.len() + 1) {
+            let ok = true
+            for k in 0..seq.len() {
+                if Board.peek(session.c64.board, (0x0400 + r * 40 + c + k).to_u16()) != seq[k] {
+                    ok = false
+                }
+            }
+            if ok { return true }
+        }
+    }
+    false
+}
+
+test "diag txt helloworld loops" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert("10 PRINT \"HELLO WORLD! \"\n20 GOTO 10\n"))?
+    for _ in 0..300 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    // Program bytes: first link -> line 20, line number LE.
+    assert Board.peek(session.c64.board, 0x0801) == 0x17
+    assert Board.peek(session.c64.board, 0x0802) == 0x08
+    assert Board.peek(session.c64.board, 0x0803) == 0x0a
+    assert Board.peek(session.c64.board, 0x0804) == 0x00
+    // Several HELLO WORLD! lines on screen after 300 frames (looping).
+    assert screen_has(session, [8, 5, 12, 12, 15, 32, 23, 15, 18, 12, 4, 33])
+    let count: u64 = 0
+    for r in 0..25 {
+        let found = false
+        for c in 0..29 {
+            if Board.peek(session.c64.board, (0x0400 + r * 40 + c).to_u16()) == 8
+                && Board.peek(session.c64.board, (0x0400 + r * 40 + c + 1).to_u16()) == 5 {
+                found = true
+            }
+        }
+        if found { count = count + 1 }
+    }
+    assert count >= 3
+    }
+}
+
+test "diag txt list shows program" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert("10 PRINT \"HELLO WORLD! \"\n20 GOTO 10\n"))?
+    for _ in 0..160 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    // Break the GOTO loop with RUN/STOP (many pairs: the executor only
+    // checks the key at statement boundaries), then LIST.
+    for _ in 0..20 {
+        Keyboard.enqueue_event(mut session.c64.board.keyboard, KeyEvent.new(.RunStop))
+    }
+    Keyboard.enqueue(mut session.c64.board.keyboard, "LIST\n")
+    for _ in 0..400 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    // LIST detokenizes: "10 PRINT" and "20 GOTO" appear on screen.
+    assert screen_has(session, [49, 48, 32, 16, 18, 9, 14, 20])
+    assert screen_has(session, [50, 48, 32, 7, 15, 20, 15])
+    }
+}

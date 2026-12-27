@@ -143,6 +143,15 @@ pub fn Session.new(c64: C64, jam_action: JamAction) -> Session {
     Session { c64: c64.clone(), jam_action, state: .Running, breakpoints: Vec.new<u16>() }
 }
 
+pub fn Session.open_prg(mut s: Session, bytes: Vec<u8>) -> bool fails { std.Malformed } {
+    let media = load_prg(bytes)?
+    if media is .Program { data, offset } {
+        C64.load(mut s.c64, data, offset)
+        AutostartMethod.execute(mut .Run { autostart: Autostart.new(.Run, .Program { data, offset }) }, mut s.c64)
+    }
+    true
+}
+
 pub fn Session.open_image(mut s: Session, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let media = load_file(path)?
     match media {

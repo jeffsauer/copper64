@@ -1,0 +1,21 @@
+namespace copper64
+
+test "diag vic frame after frames" {
+    let kernal = Vec.filled<u8>(0x2000, 0x00)
+    kernal[0x1ffc] = 0x00
+    kernal[0x1ffd] = 0x80
+    kernal[0x1ffe] = 0x00
+    kernal[0x1fff] = 0x80
+    let config = Config.new_with_roms(SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 }, Vec.filled<u8>(0x2000, 0x00), Vec.filled<u8>(0x1000, 0x00), kernal)
+    let c64 = C64.new(config)
+    C64.reset(mut c64, false)
+    C64.load(mut c64, [0x00], 0x8000)
+    for _ in 0..32 {
+        let _ = C64.run_frame(mut c64)?
+    }
+    let frame = C64.frame(c64)
+    let nonzero: u64 = 0
+    for px in frame { if px != 0 { nonzero = nonzero + 1 } }
+    assert nonzero > 100000
+    assert c64.frame_count >= 32
+}

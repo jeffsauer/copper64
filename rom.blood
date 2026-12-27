@@ -1,0 +1,28 @@
+namespace copper64
+
+/// Port of crates/engine/src/chip/rom.rs: read-only memory at a fixed offset.
+/// Writes are a no-op in Blood (Rust panics; see NOTES.md).
+pub struct Rom {
+    pub data: Vec<u8>
+    pub offset: u16
+}
+
+pub fn Rom.new(capacity: u64, offset: u16, pattern: u8) -> Rom {
+    let data = Vec.filled<u8>(capacity, 0)
+    for i in 0..data.len() {
+        data.items[i] = pattern
+    }
+    Rom { data, offset }
+}
+
+pub fn Rom.new_with_data(bytes: [u8], offset: u16) -> Rom {
+    Rom { data: bytes.to_vec(), offset }
+}
+
+pub fn Rom.read(r: Rom, address: u16) -> u8 {
+    r.data[(address - r.offset).to_u64()]
+}
+
+pub fn Rom.write(_r: Rom, _address: u16, _value: u8) {
+    ()
+}

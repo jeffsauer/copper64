@@ -1,0 +1,120 @@
+namespace copper64
+
+priv const OPCODE_TIMING: [u8; 256] = [
+    7, 6, 0, 0, 0, 3, 5, 0,
+    3, 2, 2, 0, 0, 4, 6, 0,
+    3, 5, 0, 0, 0, 4, 6, 0,
+    2, 4, 0, 0, 0, 4, 7, 0,
+    6, 6, 0, 0, 3, 3, 5, 0,
+    4, 2, 2, 0, 4, 4, 6, 0,
+    2, 5, 0, 0, 0, 4, 6, 0,
+    2, 4, 0, 0, 0, 4, 7, 0,
+    6, 6, 0, 0, 0, 3, 5, 0,
+    3, 2, 2, 2, 3, 4, 6, 0,
+    3, 5, 0, 0, 0, 4, 6, 0,
+    2, 4, 0, 0, 0, 4, 7, 0,
+    6, 6, 0, 0, 0, 3, 5, 0,
+    4, 2, 2, 0, 5, 4, 6, 0,
+    2, 5, 0, 0, 0, 4, 6, 0,
+    2, 4, 0, 0, 0, 4, 7, 0,
+    0, 6, 0, 0, 3, 3, 3, 0,
+    2, 0, 2, 2, 4, 4, 4, 0,
+    3, 6, 0, 0, 4, 4, 4, 0,
+    2, 5, 2, 0, 0, 5, 0, 0,
+    2, 6, 2, 6, 3, 3, 3, 3,
+    2, 2, 2, 2, 4, 4, 4, 4,
+    2, 5, 0, 5, 4, 4, 4, 4,
+    2, 4, 2, 0, 4, 4, 4, 4,
+    2, 6, 0, 0, 3, 3, 5, 0,
+    2, 2, 2, 2, 4, 4, 6, 0,
+    3, 5, 0, 0, 0, 4, 6, 0,
+    2, 4, 0, 0, 0, 4, 7, 0,
+    2, 6, 0, 0, 3, 3, 5, 0,
+    2, 2, 2, 0, 4, 4, 6, 0,
+    2, 5, 0, 0, 0, 4, 6, 0,
+    2, 4, 0, 0, 0, 4, 7, 0,
+]
+
+priv fn run_cycles(mut cpu: Cpu6510, mut bus: FlatBus, n: u64) fails { std.Malformed } {
+    for _ in 0..n {
+        Cpu6510.clock(mut cpu, mut bus)?
+    }
+}
+
+test "cpu opcode_timing" {
+    let cpu = Cpu6510.new()
+    let bus = FlatBus.new()
+    let checked: u64 = 0
+    for opcode in 1..=255 {
+        let cycles: u8 = OPCODE_TIMING[opcode]
+        if cycles > 0 {
+            checked = checked + 1
+            Cpu6510.reset(mut cpu)
+            FlatBus.write(mut bus, 0x1000, opcode.to_u8())
+            FlatBus.write(mut bus, 0x1001, 0x00)
+            FlatBus.write(mut bus, 0x2000, 0x00)
+            FlatBus.write(mut bus, 0x2001, 0x10)
+            FlatBus.write(mut bus, 0x2100, 0x00)
+            FlatBus.write(mut bus, 0x2101, 0x10)
+            if opcode != 0x20 {
+                FlatBus.write(mut bus, 0x1002, 0x20)
+            } else {
+                FlatBus.write(mut bus, 0x1002, 0x21)
+            }
+            if opcode == 0x60 {
+                FlatBus.write(mut bus, 0x0101, 0x00)
+                FlatBus.write(mut bus, 0x0102, 0x10)
+            }
+            if opcode == 0x40 {
+                FlatBus.write(mut bus, 0x0101, 0x00)
+                FlatBus.write(mut bus, 0x0102, 0x01)
+                FlatBus.write(mut bus, 0x0103, 0x10)
+            }
+            Cpu6510.set_pc(mut cpu, 0x1000)
+            Cpu6510.clock(mut cpu, mut bus)?
+            let elapsed: u8 = 0
+            loop {
+                Cpu6510.clock(mut cpu, mut bus)?
+                elapsed = elapsed.wrapping_add(1)
+                if Cpu6510.is_opcode_fetched(cpu) { break }
+            }
+            assert elapsed == cycles
+        }
+    }
+    assert checked > 100
+}
+
+test "cpu lda immediate and adc" {
+    let cpu = Cpu6510.new()
+    let bus = FlatBus.new()
+    FlatBus.write(mut bus, 0x1000, 0xa9)
+    FlatBus.write(mut bus, 0x1001, 0x42)
+    FlatBus.write(mut bus, 0x1002, 0x69)
+    FlatBus.write(mut bus, 0x1003, 0x08)
+    FlatBus.write(mut bus, 0x1004, 0xea)
+    Cpu6510.set_pc(mut cpu, 0x1000)
+    run_cycles(mut cpu, mut bus, 5)?
+    assert Cpu6510.get_register(cpu, .A) == 0x4a
+    assert Cpu6510.get_pc(cpu) == 0x1004
+}
+
+test "cpu reset vector" {
+    let cpu = Cpu6510.new()
+    let bus = FlatBus.new()
+    FlatBus.write(mut bus, 0xfffc, 0x00)
+    FlatBus.write(mut bus, 0xfffd, 0x80)
+    FlatBus.write(mut bus, 0x8000, 0xea)
+    Cpu6510.reset(mut cpu)
+    run_cycles(mut cpu, mut bus, 7)?
+    assert Cpu6510.get_pc(cpu) == 0x8000
+}
+
+test "cpu display format" {
+    let cpu = Cpu6510.new()
+    Cpu6510.set_register(mut cpu, .A, 0x42)
+    Cpu6510.set_register(mut cpu, .X, 0x00)
+    Cpu6510.set_register(mut cpu, .Y, 0x80)
+    Cpu6510.set_register(mut cpu, .SP, 0xfd)
+    Cpu6510.set_register(mut cpu, .P, 0x24)
+    assert cpu_show(cpu) == "42 00 80 fd nvbdIzc"
+}

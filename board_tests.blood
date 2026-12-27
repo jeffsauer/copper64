@@ -1,0 +1,36 @@
+namespace copper64
+
+test "pla mode 0 is all ram" {
+    let pla = Pla.new()
+    assert Pla.map(pla, 0x0000) is .Ram
+    assert Pla.map(pla, 0x8000) is .Ram
+    Pla.switch_banks(mut pla, 31)
+    assert Pla.map(pla, 0xa000) is .Basic
+    assert Pla.map(pla, 0xd000) is .Io
+    assert Pla.map(pla, 0xe000) is .Kernal
+}
+
+test "c64 basic rom mapped" {
+    let basic = Vec.filled<u8>(0x2000, 0x00)
+    basic[0] = 0x94
+    let config = Config.new_with_roms(system_model_from("pal") ?? SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 }, basic, Vec.filled<u8>(0x1000, 0x00), Vec.filled<u8>(0x2000, 0x00))
+    let c64 = C64.new(config)
+    C64.reset(mut c64, false)
+    assert C64.read(mut c64, 0xa000) == 0x94
+    assert C64.peek(c64, 0xa000) == 0x94
+}
+
+test "c64 runs one frame" {
+    let kernal = Vec.filled<u8>(0x2000, 0x00)
+    kernal[0x1ffc] = 0x00
+    kernal[0x1ffd] = 0x80
+    kernal[0x1ffe] = 0x00
+    kernal[0x1fff] = 0x80
+    let config = Config.new_with_roms(system_model_from("pal") ?? SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 }, Vec.filled<u8>(0x2000, 0x00), Vec.filled<u8>(0x1000, 0x00), kernal)
+    let c64 = C64.new(config)
+    C64.reset(mut c64, false)
+    C64.load(mut c64, [0x00], 0x8000)
+    C64.run_frame(mut c64)?
+    assert c64.frame_count >= 1
+    assert C64.frame(c64).len() == 504 * 312
+}

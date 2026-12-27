@@ -1,0 +1,803 @@
+namespace copper64
+
+// Generated from cpu.blood: same CPU, clocked on a Board bus.
+// The Rust `Bus` trait is a concrete Board here (64 KiB RAM + irq/nmi/rdy
+// lines); see NOTES.md. Trace logging is dropped.
+
+// ---- flags (bit positions as in Rust Flag enum) ----
+priv const BOARD_FLAG_CARRY: u8 = 1
+priv const BOARD_FLAG_ZERO: u8 = 1 << 1
+priv const BOARD_FLAG_INT_DISABLE: u8 = 1 << 2
+priv const BOARD_FLAG_DECIMAL: u8 = 1 << 3
+priv const BOARD_FLAG_BREAK: u8 = 1 << 4
+priv const BOARD_FLAG_RESERVED: u8 = 1 << 5
+priv const BOARD_FLAG_OVERFLOW: u8 = 1 << 6
+priv const BOARD_FLAG_NEGATIVE: u8 = 1 << 7
+
+pub struct BoardCpu {
+    pub regs: Registers
+    pub opcode: u8
+    pub uops: Vec<MicroOpPair>
+    pub cycle: u8
+    pub address_lo: u8
+    pub address_hi: u8
+    pub data: u8
+    pub page_cross: bool
+    pub last_nmi: bool
+}
+
+pub fn BoardCpu.new() -> BoardCpu {
+    BoardCpu {
+        regs: Registers.new(),
+        opcode: 0,
+        uops: load_program(.Start),
+        cycle: 0,
+        address_lo: 0,
+        address_hi: 0,
+        data: 0,
+        page_cross: false,
+        last_nmi: false,
+    }
+}
+
+pub fn BoardCpu.reset(mut cpu: BoardCpu) {
+    Registers.reset(mut cpu.regs)
+    cpu.address_hi = 0
+    cpu.address_lo = 0
+    cpu.data = 0
+    cpu.page_cross = false
+    cpu.last_nmi = false
+    cpu.opcode = 0
+    cpu.uops = load_program(.Reset)
+    cpu.cycle = 0
+}
+
+@overflow(wrap)
+pub fn BoardCpu.clock(mut cpu: BoardCpu, mut bus: Board) fails { std.Malformed } {
+    if !Board.rdy(bus) {
+        return
+    }
+    let pair = cpu.uops[cpu.cycle.to_u64()]
+    BoardCpu.execute(mut cpu, mut bus, pair.first)?
+    if pair.second is .Some(op2) {
+        BoardCpu.execute(mut cpu, mut bus, op2)?
+    }
+    cpu.cycle = cpu.cycle + 1
+}
+
+pub fn BoardCpu.is_opcode_fetched(cpu: BoardCpu) -> bool {
+    cpu.cycle == 1
+}
+
+priv fn board_make_address(hi: u8, lo: u8) -> u16 {
+    (hi.to_u16() << 8) | (lo.to_u16())
+}
+
+priv fn board_hi_byte(data: u16) -> u8 { (data >> 8).to_u8() }
+
+priv fn board_lo_byte(data: u16) -> u8 { data.to_u8() }
+
+priv fn BoardCpu.execute(mut cpu: BoardCpu, mut bus: Board, op: MicroOp) fails { std.Malformed } {
+    match op {
+        .FetchOpcode => BoardCpu.load_next_program(mut cpu, mut bus)?
+        .FetchOpcodeDiscard => {
+            let _ = Board.read(mut bus, cpu.regs.pc)
+        }
+        .FetchOperand => {
+            cpu.data = Board.read(mut bus, cpu.regs.pc)
+            cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+        }
+        .FetchAdl => {
+            cpu.address_hi = 0
+            cpu.address_lo = Board.read(mut bus, cpu.regs.pc)
+            cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+        }
+        .FetchAdh => {
+            cpu.address_hi = Board.read(mut bus, cpu.regs.pc)
+            cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+        }
+        .IncrementAdlX => {
+            cpu.page_cross = (cpu.address_lo.to_u16() + cpu.regs.x.to_u16()) > 0xff
+            cpu.address_lo = cpu.address_lo.wrapping_add(cpu.regs.x)
+        }
+        .IncrementAdlY => {
+            cpu.page_cross = (cpu.address_lo.to_u16() + cpu.regs.y.to_u16()) > 0xff
+            cpu.address_lo = cpu.address_lo.wrapping_add(cpu.regs.y)
+        }
+        .IndirectFetchAdl => {
+            let address = board_make_address(cpu.address_hi, cpu.address_lo)
+            cpu.data = Board.read(mut bus, address)
+            cpu.address_lo = cpu.address_lo.wrapping_add(1)
+        }
+        .IndirectFetchAdh => {
+            let address = board_make_address(cpu.address_hi, cpu.address_lo)
+            cpu.address_lo = cpu.data
+            cpu.address_hi = Board.read(mut bus, address)
+        }
+        .ReadData => {
+            let address = board_make_address(cpu.address_hi, cpu.address_lo)
+            cpu.data = Board.read(mut bus, address)
+        }
+        .ReadDataOrFixAdh => {
+            if cpu.page_cross {
+                cpu.address_hi = cpu.address_hi.wrapping_add(1)
+            } else {
+                let address = board_make_address(cpu.address_hi, cpu.address_lo)
+                cpu.data = Board.read(mut bus, address)
+                cpu.cycle = cpu.cycle + 1
+            }
+        }
+        .WriteData => {
+            let address = board_make_address(cpu.address_hi, cpu.address_lo)
+            Board.write(mut bus, address, cpu.data)
+        }
+        .OpLDA => BoardCpu.lda(mut cpu)
+        .OpLDX => BoardCpu.ldx(mut cpu)
+        .OpLDY => BoardCpu.ldy(mut cpu)
+        .OpSTA => cpu.data = cpu.regs.a
+        .OpSTX => cpu.data = cpu.regs.x
+        .OpSTY => cpu.data = cpu.regs.y
+        .OpTAX => BoardCpu.tax(mut cpu)
+        .OpTXA => BoardCpu.txa(mut cpu)
+        .OpTAY => BoardCpu.tay(mut cpu)
+        .OpTYA => BoardCpu.tya(mut cpu)
+        .OpTSX => BoardCpu.tsx(mut cpu)
+        .OpTXS => cpu.regs.sp = cpu.regs.x
+        .OpPLA => BoardCpu.pla(mut cpu, mut bus)
+        .OpPLP => BoardCpu.plp(mut cpu, mut bus)
+        .OpPHA => BoardCpu.pha(mut cpu, mut bus)
+        .OpPHP => BoardCpu.php(mut cpu, mut bus)
+        .OpAND => BoardCpu.and(mut cpu)
+        .OpEOR => BoardCpu.eor(mut cpu)
+        .OpORA => BoardCpu.ora(mut cpu)
+        .OpADC => BoardCpu.adc(mut cpu)
+        .OpSBC => BoardCpu.sbc(mut cpu)
+        .OpBIT => BoardCpu.bit(mut cpu)
+        .OpCMP => BoardCpu.cmp(mut cpu)
+        .OpCPX => BoardCpu.cpx(mut cpu)
+        .OpCPY => BoardCpu.cpy(mut cpu)
+        .OpDEC => BoardCpu.dec(mut cpu)
+        .OpDEX => BoardCpu.dex(mut cpu)
+        .OpDEY => BoardCpu.dey(mut cpu)
+        .OpINC => BoardCpu.inc(mut cpu)
+        .OpINX => BoardCpu.inx(mut cpu)
+        .OpINY => BoardCpu.iny(mut cpu)
+        .OpASL => BoardCpu.asl(mut cpu)
+        .OpASLImplied => BoardCpu.asl_implied(mut cpu)
+        .OpLSR => BoardCpu.lsr(mut cpu)
+        .OpLSRImplied => BoardCpu.lsr_implied(mut cpu)
+        .OpROL => BoardCpu.rol(mut cpu)
+        .OpROLImplied => BoardCpu.rol_implied(mut cpu)
+        .OpROR => BoardCpu.ror(mut cpu)
+        .OpRORImplied => BoardCpu.ror_implied(mut cpu)
+        .OpJMP => cpu.regs.pc = board_make_address(cpu.address_hi, cpu.address_lo)
+        .OpJSR => BoardCpu.jsr(mut cpu, mut bus)
+        .OpRTS => BoardCpu.rts(mut cpu, mut bus)
+        .OpBRK => BoardCpu.brk(mut cpu, mut bus)
+        .OpRTI => BoardCpu.rti(mut cpu, mut bus)
+        .OpBCC => BoardCpu.branch(mut cpu, mut bus, BOARD_FLAG_CARRY, false)?
+        .OpBCS => BoardCpu.branch(mut cpu, mut bus, BOARD_FLAG_CARRY, true)?
+        .OpBEQ => BoardCpu.branch(mut cpu, mut bus, BOARD_FLAG_ZERO, true)?
+        .OpBNE => BoardCpu.branch(mut cpu, mut bus, BOARD_FLAG_ZERO, false)?
+        .OpBMI => BoardCpu.branch(mut cpu, mut bus, BOARD_FLAG_NEGATIVE, true)?
+        .OpBPL => BoardCpu.branch(mut cpu, mut bus, BOARD_FLAG_NEGATIVE, false)?
+        .OpBVC => BoardCpu.branch(mut cpu, mut bus, BOARD_FLAG_OVERFLOW, false)?
+        .OpBVS => BoardCpu.branch(mut cpu, mut bus, BOARD_FLAG_OVERFLOW, true)?
+        .OpCLC => BoardCpu.clear_flag(mut cpu, BOARD_FLAG_CARRY)
+        .OpCLD => BoardCpu.clear_flag(mut cpu, BOARD_FLAG_DECIMAL)
+        .OpCLI => BoardCpu.clear_flag(mut cpu, BOARD_FLAG_INT_DISABLE)
+        .OpCLV => BoardCpu.clear_flag(mut cpu, BOARD_FLAG_OVERFLOW)
+        .OpSEC => BoardCpu.set_flag(mut cpu, BOARD_FLAG_CARRY)
+        .OpSED => BoardCpu.set_flag(mut cpu, BOARD_FLAG_DECIMAL)
+        .OpSEI => BoardCpu.set_flag(mut cpu, BOARD_FLAG_INT_DISABLE)
+        .OpNOP => ()
+        .OpANE => BoardCpu.ane(mut cpu)
+        .OpANX => BoardCpu.anx(mut cpu)
+        .OpALR => BoardCpu.alr(mut cpu)
+        .OpAXS => BoardCpu.axs(mut cpu)
+        .OpLAX => BoardCpu.lax(mut cpu)
+        .OpLSE => BoardCpu.lse(mut cpu)
+        .OpIRQ => BoardCpu.irq(mut cpu, mut bus)
+        .OpNMI => BoardCpu.nmi(mut cpu, mut bus)
+        .OpRST => BoardCpu.rst(mut cpu, mut bus)
+    }
+}
+
+priv fn BoardCpu.load_next_program(mut cpu: BoardCpu, mut bus: Board) fails { std.Malformed } {
+    if Board.nmi(bus) {
+        cpu.uops = load_program(.Nmi)
+    } else if Board.irq(bus) && !BoardCpu.test_flag(cpu, BOARD_FLAG_INT_DISABLE) {
+        cpu.uops = load_program(.Irq)
+    } else {
+        BoardCpu.fetch_opcode(mut cpu, mut bus)?
+    }
+    cpu.cycle = 0
+}
+
+priv fn BoardCpu.fetch_opcode(mut cpu: BoardCpu, mut bus: Board) fails { std.Malformed } {
+    cpu.opcode = Board.read(mut bus, cpu.regs.pc)
+    cpu.uops = decode_opcode(cpu.opcode)?
+    cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+}
+
+priv fn BoardCpu.clear_flag(mut cpu: BoardCpu, flag: u8) {
+    cpu.regs.p = cpu.regs.p & (0xff ^ flag)
+}
+
+priv fn BoardCpu.set_flag(mut cpu: BoardCpu, flag: u8) {
+    cpu.regs.p = cpu.regs.p | flag
+}
+
+priv fn BoardCpu.test_flag(cpu: BoardCpu, flag: u8) -> bool {
+    (cpu.regs.p & flag) != 0
+}
+
+priv fn BoardCpu.update_flag(mut cpu: BoardCpu, flag: u8, value: bool) {
+    if value {
+        cpu.regs.p = cpu.regs.p | flag
+    } else {
+        cpu.regs.p = cpu.regs.p & (0xff ^ flag)
+    }
+}
+
+priv fn BoardCpu.set_nz(mut cpu: BoardCpu, value: u8) {
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_NEGATIVE, (value & 0x80) != 0)
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_ZERO, value == 0)
+}
+
+priv fn BoardCpu.write_stack(mut cpu: BoardCpu, mut bus: Board, value: u8) {
+    let address = board_make_address(0x01, cpu.regs.sp)
+    Board.write(mut bus, address, value)
+    cpu.regs.sp = cpu.regs.sp.wrapping_add(0xff)
+}
+
+priv fn BoardCpu.lda(mut cpu: BoardCpu) {
+    let data = cpu.data
+    cpu.regs.a = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.ldx(mut cpu: BoardCpu) {
+    let data = cpu.data
+    cpu.regs.x = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.ldy(mut cpu: BoardCpu) {
+    let data = cpu.data
+    cpu.regs.y = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.tax(mut cpu: BoardCpu) {
+    let data = cpu.regs.a
+    cpu.regs.x = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.txa(mut cpu: BoardCpu) {
+    let data = cpu.regs.x
+    cpu.regs.a = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.tay(mut cpu: BoardCpu) {
+    let data = cpu.regs.a
+    cpu.regs.y = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.tya(mut cpu: BoardCpu) {
+    let data = cpu.regs.y
+    cpu.regs.a = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.tsx(mut cpu: BoardCpu) {
+    let data = cpu.regs.sp
+    cpu.regs.x = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.pla(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        3 => {
+            let address = board_make_address(0x01, cpu.regs.sp)
+            let data = Board.read(mut bus, address)
+            cpu.regs.a = data
+            BoardCpu.set_nz(mut cpu, data)
+        }
+        _ => ()
+    }
+}
+
+priv fn BoardCpu.plp(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        3 => {
+            let address = board_make_address(0x01, cpu.regs.sp)
+            cpu.regs.p = Board.read(mut bus, address)
+        }
+        _ => ()
+    }
+}
+
+priv fn BoardCpu.pha(mut cpu: BoardCpu, mut bus: Board) {
+    if cpu.cycle == 2 {
+        BoardCpu.write_stack(mut cpu, mut bus, cpu.regs.a)
+    }
+}
+
+priv fn BoardCpu.php(mut cpu: BoardCpu, mut bus: Board) {
+    if cpu.cycle == 2 {
+        BoardCpu.write_stack(mut cpu, mut bus, cpu.regs.p | BOARD_FLAG_BREAK | BOARD_FLAG_RESERVED)
+    }
+}
+
+priv fn BoardCpu.and(mut cpu: BoardCpu) {
+    let result = cpu.regs.a & cpu.data
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.eor(mut cpu: BoardCpu) {
+    let result = cpu.regs.a ^ cpu.data
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.ora(mut cpu: BoardCpu) {
+    let result = cpu.regs.a | cpu.data
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.adc(mut cpu: BoardCpu) {
+    let ac: u16 = cpu.regs.a.to_u16()
+    let value: u16 = cpu.data.to_u16()
+    let carry: u16 = if BoardCpu.test_flag(cpu, BOARD_FLAG_CARRY) { 1 } else { 0 }
+    let temp: u16 = if !BoardCpu.test_flag(cpu, BOARD_FLAG_DECIMAL) {
+        ac + value + carry
+    } else {
+        let mut_t: u16 = (ac & 0x0f) + (value & 0x0f) + carry
+        if mut_t > 0x09 {
+            mut_t = mut_t + 0x06
+        }
+        mut_t = mut_t + (ac & 0xf0) + (value & 0xf0)
+        if (mut_t & 0x01f0) > 0x90 {
+            mut_t = mut_t + 0x60
+        }
+        mut_t
+    }
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_OVERFLOW, ((ac ^ value) & 0x80) == 0 && ((ac ^ temp) & 0x80) == 0x80)
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, temp > 0xff)
+    let result = (temp & 0xff).to_u8()
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.sbc(mut cpu: BoardCpu) {
+    let ac: u16 = cpu.regs.a.to_u16()
+    let value: u16 = cpu.data.to_u16()
+    let carry: u16 = if BoardCpu.test_flag(cpu, BOARD_FLAG_CARRY) { 0 } else { 1 }
+    let temp: u16 = if !BoardCpu.test_flag(cpu, BOARD_FLAG_DECIMAL) {
+        ac - value - carry
+    } else {
+        let mut_t: u16 = (ac & 0x0f) - (value & 0x0f) - carry
+        if (mut_t & 0x10) != 0 {
+            mut_t = ((mut_t - 0x06) & 0x0f) | ((ac & 0xf0) - (value & 0xf0) - 0x10)
+        } else {
+            mut_t = (mut_t & 0x0f) | ((ac & 0xf0) - (value & 0xf0))
+        }
+        if (mut_t & 0x0100) != 0 {
+            mut_t = mut_t - 0x60
+        }
+        mut_t
+    }
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_OVERFLOW, ((ac ^ temp) & 0x80) != 0 && ((ac ^ value) & 0x80) == 0x80)
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, temp < 0x100)
+    let result = (temp & 0xff).to_u8()
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.bit(mut cpu: BoardCpu) {
+    let data = cpu.data
+    let a = cpu.regs.a
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_NEGATIVE, (data & 0x80) != 0)
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_OVERFLOW, (0x40 & data) != 0)
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_ZERO, (data & a) == 0)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.cmp(mut cpu: BoardCpu) {
+    let result = cpu.regs.a.to_u16() - cpu.data.to_u16()
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, result < 0x100)
+    BoardCpu.set_nz(mut cpu, (result & 0xff).to_u8())
+}
+
+@overflow(wrap)
+priv fn BoardCpu.cpx(mut cpu: BoardCpu) {
+    let result = cpu.regs.x.to_u16() - cpu.data.to_u16()
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, result < 0x100)
+    BoardCpu.set_nz(mut cpu, (result & 0xff).to_u8())
+}
+
+@overflow(wrap)
+priv fn BoardCpu.cpy(mut cpu: BoardCpu) {
+    let result = cpu.regs.y.to_u16() - cpu.data.to_u16()
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, result < 0x100)
+    BoardCpu.set_nz(mut cpu, (result & 0xff).to_u8())
+}
+
+@overflow(wrap)
+priv fn BoardCpu.dec(mut cpu: BoardCpu) {
+    let result = cpu.data - 1
+    cpu.data = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.dex(mut cpu: BoardCpu) {
+    let result = cpu.regs.x - 1
+    cpu.regs.x = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.dey(mut cpu: BoardCpu) {
+    let result = cpu.regs.y - 1
+    cpu.regs.y = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.inc(mut cpu: BoardCpu) {
+    let result = cpu.data + 1
+    cpu.data = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.inx(mut cpu: BoardCpu) {
+    let result = cpu.regs.x + 1
+    cpu.regs.x = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.iny(mut cpu: BoardCpu) {
+    let result = cpu.regs.y + 1
+    cpu.regs.y = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.asl(mut cpu: BoardCpu) {
+    let data = cpu.data
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, (data & 0x80) != 0)
+    let result = ((data.to_u16()) << 1).to_u8()
+    cpu.data = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.asl_implied(mut cpu: BoardCpu) {
+    let data = cpu.regs.a
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, (data & 0x80) != 0)
+    let result = ((data.to_u16()) << 1).to_u8()
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.lsr(mut cpu: BoardCpu) {
+    let data = cpu.data
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, (data & 0x01) != 0)
+    let result = data >> 1
+    cpu.data = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.lsr_implied(mut cpu: BoardCpu) {
+    let data = cpu.regs.a
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, (data & 0x01) != 0)
+    let result = data >> 1
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.rol(mut cpu: BoardCpu) {
+    let data = cpu.data
+    let temp: u16 = (data.to_u16()) << 1
+    if BoardCpu.test_flag(cpu, BOARD_FLAG_CARRY) {
+        temp = temp | 0x01
+    }
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, temp > 0xff)
+    let result = (temp & 0xff).to_u8()
+    cpu.data = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.rol_implied(mut cpu: BoardCpu) {
+    let data = cpu.regs.a
+    let temp: u16 = (data.to_u16()) << 1
+    if BoardCpu.test_flag(cpu, BOARD_FLAG_CARRY) {
+        temp = temp | 0x01
+    }
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, temp > 0xff)
+    let result = (temp & 0xff).to_u8()
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.ror(mut cpu: BoardCpu) {
+    let data: u16 = cpu.data.to_u16()
+    let temp: u16 = if BoardCpu.test_flag(cpu, BOARD_FLAG_CARRY) { data | 0x100 } else { data }
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, (temp & 0x01) != 0)
+    temp = temp >> 1
+    let result = (temp & 0xff).to_u8()
+    cpu.data = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.ror_implied(mut cpu: BoardCpu) {
+    let data: u16 = cpu.regs.a.to_u16()
+    let temp: u16 = if BoardCpu.test_flag(cpu, BOARD_FLAG_CARRY) { data | 0x100 } else { data }
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, (temp & 0x01) != 0)
+    temp = temp >> 1
+    let result = (temp & 0xff).to_u8()
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.jsr(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => ()
+        3 => BoardCpu.write_stack(mut cpu, mut bus, board_hi_byte(cpu.regs.pc))
+        4 => BoardCpu.write_stack(mut cpu, mut bus, board_lo_byte(cpu.regs.pc))
+        5 => cpu.address_hi = Board.read(mut bus, cpu.regs.pc)
+        6 => cpu.regs.pc = board_make_address(cpu.address_hi, cpu.address_lo)
+        _ => ()
+    }
+}
+
+priv fn BoardCpu.rts(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        3 => {
+            let address = board_make_address(0x01, cpu.regs.sp)
+            cpu.regs.pc = Board.read(mut bus, address).to_u16()
+            cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        }
+        4 => {
+            let address = board_make_address(0x01, cpu.regs.sp)
+            let pch = Board.read(mut bus, address)
+            cpu.regs.pc = board_make_address(pch, cpu.regs.pc.to_u8())
+        }
+        5 => cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+        _ => ()
+    }
+}
+
+priv fn BoardCpu.brk(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => BoardCpu.write_stack(mut cpu, mut bus, board_hi_byte(cpu.regs.pc))
+        3 => BoardCpu.write_stack(mut cpu, mut bus, board_lo_byte(cpu.regs.pc))
+        4 => BoardCpu.write_stack(mut cpu, mut bus, cpu.regs.p | BOARD_FLAG_BREAK | BOARD_FLAG_RESERVED)
+        5 => cpu.regs.pc = Board.read(mut bus, 0xfffe).to_u16()
+        6 => {
+            let pch = Board.read(mut bus, 0xffff)
+            cpu.regs.pc = board_make_address(pch, cpu.regs.pc.to_u8())
+            BoardCpu.set_flag(mut cpu, BOARD_FLAG_INT_DISABLE)
+        }
+        _ => ()
+    }
+}
+
+priv fn BoardCpu.rti(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        3 => {
+            let address = board_make_address(0x01, cpu.regs.sp)
+            let p = Board.read(mut bus, address)
+            cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+            cpu.regs.p = p
+        }
+        4 => {
+            let address = board_make_address(0x01, cpu.regs.sp)
+            cpu.regs.pc = Board.read(mut bus, address).to_u16()
+            cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        }
+        5 => {
+            let address = board_make_address(0x01, cpu.regs.sp)
+            let pch = Board.read(mut bus, address)
+            cpu.regs.pc = board_make_address(pch, cpu.regs.pc.to_u8())
+        }
+        _ => ()
+    }
+}
+
+priv fn BoardCpu.branch(mut cpu: BoardCpu, mut bus: Board, flag: u8, value: bool) fails { std.Malformed } {
+    if cpu.cycle == 2 {
+        let cond = BoardCpu.test_flag(cpu, flag) == value
+        if cond {
+            let offset: i8 = cpu.data.to_i8()
+            if offset < 0 {
+                cpu.regs.pc = cpu.regs.pc.wrapping_sub((offset.to_i16() * -1).to_u16())
+            } else {
+                cpu.regs.pc = cpu.regs.pc.wrapping_add(offset.to_u16())
+            }
+        } else {
+            BoardCpu.load_next_program(mut cpu, mut bus)?
+        }
+    }
+}
+
+priv fn BoardCpu.ane(mut cpu: BoardCpu) {
+    let result = cpu.regs.a & cpu.regs.x & cpu.data
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.anx(mut cpu: BoardCpu) {
+    let result = cpu.regs.a & cpu.data
+    cpu.regs.a = result
+    cpu.regs.x = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.alr(mut cpu: BoardCpu) {
+    let value = cpu.regs.a & cpu.data
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, (value & 0x01) != 0)
+    let result = value >> 1
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn BoardCpu.axs(mut cpu: BoardCpu) {
+    let result = (cpu.regs.a & cpu.regs.x).to_u16() - cpu.data.to_u16()
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, result < 0x100)
+    cpu.regs.x = (result & 0xff).to_u8()
+    BoardCpu.set_nz(mut cpu, (result & 0xff).to_u8())
+}
+
+priv fn BoardCpu.lax(mut cpu: BoardCpu) {
+    let data = cpu.data
+    cpu.regs.a = data
+    cpu.regs.x = data
+    BoardCpu.set_nz(mut cpu, data)
+}
+
+priv fn BoardCpu.lse(mut cpu: BoardCpu) {
+    let value = cpu.data
+    BoardCpu.update_flag(mut cpu, BOARD_FLAG_CARRY, (value & 0x01) != 0)
+    let result = cpu.regs.a ^ (value >> 1)
+    cpu.regs.a = result
+    BoardCpu.set_nz(mut cpu, result)
+}
+
+priv fn BoardCpu.irq(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => BoardCpu.write_stack(mut cpu, mut bus, board_hi_byte(cpu.regs.pc))
+        3 => BoardCpu.write_stack(mut cpu, mut bus, board_lo_byte(cpu.regs.pc))
+        4 => BoardCpu.write_stack(mut cpu, mut bus, cpu.regs.p & 0xef)
+        5 => cpu.regs.pc = Board.read(mut bus, 0xfffe).to_u16()
+        6 => {
+            let pch = Board.read(mut bus, 0xffff)
+            cpu.regs.pc = board_make_address(pch, cpu.regs.pc.to_u8())
+            BoardCpu.set_flag(mut cpu, BOARD_FLAG_INT_DISABLE)
+        }
+        _ => ()
+    }
+}
+
+priv fn BoardCpu.nmi(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => BoardCpu.write_stack(mut cpu, mut bus, board_hi_byte(cpu.regs.pc))
+        3 => BoardCpu.write_stack(mut cpu, mut bus, board_lo_byte(cpu.regs.pc))
+        4 => BoardCpu.write_stack(mut cpu, mut bus, cpu.regs.p & 0xef)
+        5 => cpu.regs.pc = Board.read(mut bus, 0xfffa).to_u16()
+        6 => {
+            let pch = Board.read(mut bus, 0xfffb)
+            cpu.regs.pc = board_make_address(pch, cpu.regs.pc.to_u8())
+            BoardCpu.set_flag(mut cpu, BOARD_FLAG_INT_DISABLE)
+            Board.ack_nmi(mut bus)
+        }
+        _ => ()
+    }
+}
+
+priv fn BoardCpu.rst(mut cpu: BoardCpu, mut bus: Board) {
+    match cpu.cycle {
+        2 => ()
+        3 => ()
+        4 => cpu.regs.pc = Board.read(mut bus, 0xfffc).to_u16()
+        5 => {
+            let pch = Board.read(mut bus, 0xfffd)
+            cpu.regs.pc = board_make_address(pch, cpu.regs.pc.to_u8())
+        }
+        _ => ()
+    }
+}
+
+pub fn BoardCpu.get_register(cpu: BoardCpu, reg: Register) -> u8 {
+    match reg {
+        .A => cpu.regs.a
+        .X => cpu.regs.x
+        .Y => cpu.regs.y
+        .SP => cpu.regs.sp
+        .PCL => cpu.regs.pc.to_u8()
+        .PCH => (cpu.regs.pc >> 8).to_u8()
+        .P => cpu.regs.p
+    }
+}
+
+pub fn BoardCpu.set_register(mut cpu: BoardCpu, reg: Register, value: u8) {
+    match reg {
+        .A => cpu.regs.a = value
+        .X => cpu.regs.x = value
+        .Y => cpu.regs.y = value
+        .SP => cpu.regs.sp = value
+        .PCL => cpu.regs.pc = (cpu.regs.pc & 0xff00) | (value.to_u16())
+        .PCH => cpu.regs.pc = ((value.to_u16()) << 8) | (cpu.regs.pc & 0xff)
+        .P => cpu.regs.p = value
+    }
+}
+
+pub fn BoardCpu.get_pc(cpu: BoardCpu) -> u16 {
+    if cpu.cycle == 1 {
+        cpu.regs.pc.wrapping_sub(1)
+    } else {
+        cpu.regs.pc
+    }
+}
+
+pub fn BoardCpu.set_pc(mut cpu: BoardCpu, value: u16) {
+    cpu.regs.pc = value
+    cpu.uops = load_program(.Start)
+    cpu.cycle = 0
+}
+
+priv fn board_hex_digit(n: u8) -> str {
+    match n {
+        0 => "0"
+        1 => "1"
+        2 => "2"
+        3 => "3"
+        4 => "4"
+        5 => "5"
+        6 => "6"
+        7 => "7"
+        8 => "8"
+        9 => "9"
+        10 => "a"
+        11 => "b"
+        12 => "c"
+        13 => "d"
+        14 => "e"
+        15 => "f"
+        _ => "?"
+    }
+}
+
+priv fn board_hex2(v: u8) -> str {
+    let s = ""
+    s.push(board_hex_digit(v >> 4))
+    s.push(board_hex_digit(v & 0x0f))
+    s
+}
+
+/// Rust `Display` for BoardCpu: hex registers + NvBdIzC flag letters.
+pub fn board_cpu_show(cpu: BoardCpu) -> str {
+    let p = cpu.regs.p
+    let n = if (p & BOARD_FLAG_NEGATIVE) != 0 { "N" } else { "n" }
+    let v = if (p & BOARD_FLAG_OVERFLOW) != 0 { "V" } else { "v" }
+    let b = if (p & BOARD_FLAG_BREAK) != 0 { "B" } else { "b" }
+    let d = if (p & BOARD_FLAG_DECIMAL) != 0 { "D" } else { "d" }
+    let i = if (p & BOARD_FLAG_INT_DISABLE) != 0 { "I" } else { "i" }
+    let z = if (p & BOARD_FLAG_ZERO) != 0 { "Z" } else { "z" }
+    let c = if (p & BOARD_FLAG_CARRY) != 0 { "C" } else { "c" }
+    "${board_hex2(cpu.regs.a)} ${board_hex2(cpu.regs.x)} ${board_hex2(cpu.regs.y)} ${board_hex2(cpu.regs.sp)} $n$v$b$d$i$z$c"
+}

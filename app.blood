@@ -1,0 +1,230 @@
+namespace copper64
+
+// Port of crates/app/src/{audio,circular_buffer,session}.rs,
+// crates/app/src/input/keymap.rs and crates/app/src/console/cmd/*.rs.
+// cpal (audio device) and zinc64-debug (Executor/RAP) are unportable:
+// SoundBuffer drains into a plain Vec, Session takes an optional stop PC.
+
+pub struct CircularBuffer {
+    pub buffer: Vec<i16>
+    pub head: u64
+    pub tail: u64
+}
+
+pub fn CircularBuffer.new(capacity: u64) -> CircularBuffer {
+    CircularBuffer { buffer: Vec.filled<i16>(capacity, 0), head: 0, tail: 0 }
+}
+
+pub fn CircularBuffer.push(mut b: CircularBuffer, value: i16) {
+    b.buffer[b.head] = value
+    b.head = (b.head + 1) % b.buffer.len()
+    if b.head == b.tail { b.tail = (b.tail + 1) % b.buffer.len() }
+}
+
+pub fn CircularBuffer.capacity(b: CircularBuffer) -> u64 { b.buffer.len() }
+
+pub struct SoundBuffer {
+    pub buffer: CircularBuffer
+    pub drained: Vec<i16>
+}
+
+pub fn SoundBuffer.new(length: u64) -> SoundBuffer {
+    SoundBuffer { buffer: CircularBuffer.new(length), drained: Vec.new<i16>() }
+}
+
+pub fn SoundBuffer.push(mut s: SoundBuffer, samples: Vec<i16>) {
+    for sample in samples { CircularBuffer.push(mut s.buffer, sample) }
+}
+
+pub fn SoundBuffer.drain(mut s: SoundBuffer) -> Vec<i16> {
+    let out = Vec.new<i16>()
+    while s.buffer.head != s.buffer.tail {
+        out.push(s.buffer.buffer[s.buffer.tail])
+        s.buffer.tail = (s.buffer.tail + 1) % s.buffer.buffer.len()
+    }
+    s.drained = out.clone()
+    out
+}
+
+@derive(Copy, Eq)
+pub struct AudioRenderer {
+    pub mute: bool
+    pub scaler: i32
+    pub volume: u8
+}
+
+pub fn AudioRenderer.new() -> AudioRenderer { AudioRenderer { mute: false, scaler: 4096, volume: 100 } }
+pub fn AudioRenderer.set_volume(mut a: AudioRenderer, volume: u8) {
+    a.volume = volume
+    a.scaler = (volume.to_i32() * 4096) / 100
+}
+pub fn AudioRenderer.toggle_mute(mut a: AudioRenderer) { a.mute = !a.mute }
+
+pub fn KeyMap.map_char(c: u8, shift: bool) -> Option<KeyEvent> {
+    match c {
+        10 => .Some(KeyEvent.new(.Return))
+        32 => .Some(KeyEvent.new(.Space))
+        33 => .Some(KeyEvent.new(.Num1))
+        35 => .Some(KeyEvent.new(.Num3))
+        36 => .Some(KeyEvent.new(.Num4))
+        37 => .Some(KeyEvent.new(.Num5))
+        38 => .Some(KeyEvent.new(.Num6))
+        39 => .Some(KeyEvent.new(.Num7))
+        40 => .Some(KeyEvent.new(.Num8))
+        41 => .Some(KeyEvent.new(.Num9))
+        42 => .Some(KeyEvent.new(.Asterisk))
+        43 => .Some(KeyEvent.new(.Plus))
+        44 => .Some(KeyEvent.new(.Comma))
+        45 => .Some(KeyEvent.new(.Minus))
+        46 => .Some(KeyEvent.new(.Period))
+        47 => .Some(KeyEvent.new(.Slash))
+        48 => .Some(KeyEvent.new(.Num0))
+        49 => .Some(KeyEvent.new(.Num1))
+        50 => .Some(KeyEvent.new(.Num2))
+        51 => .Some(KeyEvent.new(.Num3))
+        52 => .Some(KeyEvent.new(.Num4))
+        53 => .Some(KeyEvent.new(.Num5))
+        54 => .Some(KeyEvent.new(.Num6))
+        55 => .Some(KeyEvent.new(.Num7))
+        56 => .Some(KeyEvent.new(.Num8))
+        57 => .Some(KeyEvent.new(.Num9))
+        58 => .Some(KeyEvent.new(.Colon))
+        59 => .Some(KeyEvent.new(.Semicolon))
+        60 => .Some(KeyEvent.with_mod(.Comma, .LShift))
+        61 => .Some(KeyEvent.new(.Equals))
+        62 => .Some(KeyEvent.with_mod(.Period, .LShift))
+        63 => .Some(KeyEvent.with_mod(.Slash, .LShift))
+        64 => .Some(KeyEvent.new(.At))
+        65 | 97 => .Some(KeyEvent.new(.A))
+        66 | 98 => .Some(KeyEvent.new(.B))
+        67 | 99 => .Some(KeyEvent.new(.C))
+        68 | 100 => .Some(KeyEvent.new(.D))
+        69 | 101 => .Some(KeyEvent.new(.E))
+        70 | 102 => .Some(KeyEvent.new(.F))
+        71 | 103 => .Some(KeyEvent.new(.G))
+        72 | 104 => .Some(KeyEvent.new(.H))
+        73 | 105 => .Some(KeyEvent.new(.I))
+        74 | 106 => .Some(KeyEvent.new(.J))
+        75 | 107 => .Some(KeyEvent.new(.K))
+        76 | 108 => .Some(KeyEvent.new(.L))
+        77 | 109 => .Some(KeyEvent.new(.M))
+        78 | 110 => .Some(KeyEvent.new(.N))
+        79 | 111 => .Some(KeyEvent.new(.O))
+        80 | 112 => .Some(KeyEvent.new(.P))
+        81 | 113 => .Some(KeyEvent.new(.Q))
+        82 | 114 => .Some(KeyEvent.new(.R))
+        83 | 115 => .Some(KeyEvent.new(.S))
+        84 | 116 => .Some(KeyEvent.new(.T))
+        85 | 117 => .Some(KeyEvent.new(.U))
+        86 | 118 => .Some(KeyEvent.new(.V))
+        87 | 119 => .Some(KeyEvent.new(.W))
+        88 | 120 => .Some(KeyEvent.new(.X))
+        89 | 121 => .Some(KeyEvent.new(.Y))
+        90 | 122 => .Some(KeyEvent.new(.Z))
+        94 => .Some(KeyEvent.new(.Caret))
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RunState { Running, Paused, Halted, Stopped }
+
+@derive(Copy, Eq)
+pub enum JamAction { Continue, Quit, Reset }
+
+pub struct Session {
+    pub c64: C64
+    pub jam_action: JamAction
+    pub state: RunState
+    pub breakpoints: Vec<u16>
+}
+
+pub fn Session.new(c64: C64, jam_action: JamAction) -> Session {
+    Session { c64: c64.clone(), jam_action, state: .Running, breakpoints: Vec.new<u16>() }
+}
+
+pub fn Session.open_image(mut s: Session, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let media = load_file(path)?
+    match media {
+        .Program { data, offset } => {
+            C64.load(mut s.c64, data, offset)
+            AutostartMethod.execute(mut .Run { autostart: Autostart.new(.Run, .Program { data, offset }) }, mut s.c64)
+        }
+        .Binary { data, offset } => AutostartMethod.execute(mut .Jump { media: .Binary { data, offset } }, mut s.c64)
+        .Cartridge { cart } => {
+            let hw = HwType.from_value(cart.hw_type)
+            let engine_cart = Cartridge.new(cart.version, hw, cart.exrom, cart.game)
+            for chip in cart.chips { Cartridge.add(mut engine_cart, chip) }
+            AutostartMethod.execute(mut .Boot { media: .Cartridge { cart: engine_cart } }, mut s.c64)
+        }
+        .Tape { version, data } => AutostartMethod.execute(mut .Run { autostart: Autostart.new(.Run, .Tape { tape: TapTape.new(version, data) }) }, mut s.c64)
+    }
+    true
+}
+
+pub fn Session.update(mut s: Session) -> bool fails { std.Malformed } {
+    if s.state is .Running {} else { return false }
+    let stop = if s.breakpoints.len() > 0 {
+        C64.run_frame_until(mut s.c64, .None)?
+    } else {
+        C64.run_frame(mut s.c64)?
+    }
+    if stop is .Frame { Session.handle_jam(mut s) } else { s.state = .Halted }
+    true
+}
+
+pub fn Session.handle_jam(mut s: Session) {
+    if !C64.is_cpu_jam(s.c64) { return }
+    match s.jam_action {
+        .Continue => ()
+        .Quit => s.state = .Stopped
+        .Reset => C64.reset(mut s.c64, false)
+    }
+}
+
+pub fn Session.halt(mut s: Session) { s.state = .Halted }
+pub fn Session.toggle_pause(mut s: Session) {
+    if s.state is .Running { s.state = .Paused } else if s.state is .Paused { s.state = .Running }
+}
+pub fn Session.quit(mut s: Session) { s.state = .Stopped }
+pub fn Session.reset(mut s: Session, hard: bool) { C64.reset(mut s.c64, hard) }
+pub fn Session.toggle_tape(mut s: Session) {
+    if !C64.is_tape_playing(s.c64) { C64.play_tape(mut s.c64) } else { C64.stop_tape(mut s.c64) }
+}
+
+pub enum ConsoleCmd {
+    Load { path: str }
+    Ls { path: Option<str> }
+    Reset { hard: bool }
+    Help { command: Option<str> }
+}
+
+pub fn ConsoleCmd.parse(input: str) -> Option<ConsoleCmd> {
+    let tokens = input.split(" ")
+    if tokens.len() == 0 { return .None }
+    match tokens[0] {
+        "load" => if tokens.len() >= 2 { .Some(.Load { path: tokens[1].clone() }) } else { .None }
+        "ls" => .Some(.Ls { path: if tokens.len() >= 2 { .Some(tokens[1].clone()) } else { .None } })
+        "reset" => .Some(.Reset { hard: tokens.len() >= 2 && tokens[1] == "-h" })
+        "help" | "?" => .Some(.Help { command: if tokens.len() >= 2 { .Some(tokens[1].clone()) } else { .None } })
+        _ => .None
+    }
+}
+
+pub fn ConsoleCmd.execute(mut cmd: ConsoleCmd, mut session: Session, mut sound: SoundBuffer) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    match cmd {
+        .Load { path } => {
+            Session.open_image(mut session, path)?
+            "loaded ${path}"
+        }
+        .Ls { .. } => "ls"
+        .Reset { hard } => { Session.reset(mut session, hard); "reset" }
+        .Help { command } => match command {
+            .Some("load") => "load <path>"
+            .Some("ls") => "ls [path]"
+            .Some("reset") => "reset [-h]"
+            .Some(c) => "Invalid command: ${c}"
+            .None => "help, load, ls, reset"
+        }
+    }
+}

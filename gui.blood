@@ -1,0 +1,176 @@
+namespace copper64
+
+// Port of crates/app/src/ui/main.rs + video renderer: `pkg/ui` `View.tris`
+// draws the VIC framebuffer as run-length tri quads (scaled 1.6x; the
+// 128-tri canvas cap makes `v.canvas` unusable at 504x312),
+// SoundBuffer. OpenGL/glutin/cpal replaced by pkg/ui (see NOTES.md).
+
+@derive(Eq)
+pub enum GuiMsg {
+    Tick
+    Text { text: str }
+    Key { key: ui.KeyIn }
+}
+
+pub struct GuiState {
+    pub c64: C64
+    pub sound: SoundBuffer
+    pub audio: AudioRenderer
+    pub width: u64
+    pub height: u64
+    pub frame_width: u64
+    pub crop_x: u64
+    pub crop_y: u64
+    pub next_frame_at_ns: u64
+    pub frame_ns: u64
+}
+
+pub fn GuiState.new(c64: C64) -> GuiState {
+    let model = c64.config.model
+    // One frame of emulated time in wall-clock ns, from the model's CPU
+    // clock and cycles per frame: PAL 19656 cycles at 985248 Hz =
+    // 19,950,306 ns (~50.125 Hz); NTSC 17095 cycles at 1022727 Hz =
+    // 16,715,115 ns (~59.83 Hz). Hardcoding 20 ms would run NTSC at
+    // 50 Hz and slow its CPU to 17095 * 50 = 854,750 Hz.
+    let frame_ns = (model.cycles_per_frame.to_u64() * 1000000000) / model.cpu_freq.to_u64()
+    // Text resolution is 40x25 (320x200 px at 8px per cell) in both models:
+    // the VIC display area is framebuffer x 124..444, y 51..251 (BorderUnit
+    // thresholds), regardless of PAL/NTSC.
+    GuiState { c64: c64.clone(), sound: SoundBuffer.new(8192), audio: AudioRenderer.new(), width: 320, height: 200, frame_width: model.frame_width, crop_x: 124, crop_y: 51, next_frame_at_ns: 0, frame_ns }
+}
+
+pub fn c64_palette(index: u8) -> ui.Color {
+    match index {
+        0 => ui.Color.srgb(0, 0, 0, 1.0)
+        1 => ui.Color.srgb(255, 255, 255, 1.0)
+        2 => ui.Color.srgb(104, 55, 43, 1.0)
+        3 => ui.Color.srgb(112, 164, 178, 1.0)
+        4 => ui.Color.srgb(111, 61, 134, 1.0)
+        5 => ui.Color.srgb(88, 141, 67, 1.0)
+        6 => ui.Color.srgb(53, 40, 121, 1.0)
+        7 => ui.Color.srgb(184, 199, 111, 1.0)
+        8 => ui.Color.srgb(111, 79, 37, 1.0)
+        9 => ui.Color.srgb(67, 57, 0, 1.0)
+        10 => ui.Color.srgb(154, 103, 89, 1.0)
+        11 => ui.Color.srgb(68, 68, 68, 1.0)
+        12 => ui.Color.srgb(108, 108, 108, 1.0)
+        13 => ui.Color.srgb(154, 210, 132, 1.0)
+        14 => ui.Color.srgb(108, 94, 181, 1.0)
+        _ => ui.Color.srgb(149, 149, 149, 1.0)
+    }
+}
+
+// Paint the 40x25 text area at a fixed 4:3 aspect ratio, filling the
+// horizontal width of the viewport and centering vertically. The 320x200
+// source is stretched to vw x (vw * 3/4), so character cells are identical
+// in PAL and NTSC. `v.width()`/`v.height()` mark the frame
+// viewport-dependent, so a window resize rebuilds the draw with the new size.
+priv fn gui_paint(s: GuiState, mut v: ui.View<GuiMsg>) {
+    let frame = C64.frame(s.c64)
+    let vw = v.width()
+    let vh = v.height()
+    // 4:3 box: fill the limiting dimension (width when the window is tall
+    // enough, height when it is shorter than 4:3), centered both ways.
+    let box_w = if vw < vh * (4.0 / 3.0) { vw } else { vh * (4.0 / 3.0) }
+    let scale_x = box_w / s.width.to_f32()
+    let scale_y = (box_w * 0.75) / s.height.to_f32()
+    let ox = (vw - box_w) / 2.0
+    let oy = (vh - box_w * 0.75) / 2.0
+    let tris = Vec.new<ui.engine.TriInst>()
+    for y in 0..s.height {
+        let x: u64 = 0
+        while x < s.width {
+            let run_index = frame[(s.crop_y + y) * s.frame_width + s.crop_x + x] & 0x0f
+            let ink = c64_palette(run_index)
+            let run_start = x
+            while x < s.width && (frame[(s.crop_y + y) * s.frame_width + s.crop_x + x] & 0x0f) == run_index {
+                x = x + 1
+            }
+            let x0 = ox + run_start.to_f32() * scale_x
+            let x1 = ox + x.to_f32() * scale_x
+            let y0 = oy + y.to_f32() * scale_y
+            let y1 = oy + (y.to_f32() + 1.0) * scale_y
+            tris.push(ui.engine.tri_solid(x0, y0, x1, y0, x0, y1, ink, 1.0, ui.engine.NO_CLIP, 0u32))
+            tris.push(ui.engine.tri_solid(x1, y0, x1, y1, x0, y1, ink, 1.0, ui.engine.NO_CLIP, 0u32))
+        }
+    }
+    v.tris(tris)
+}
+
+priv fn gui_draw(s: GuiState, mut v: ui.View<GuiMsg>) {
+    v.stack("root", ui.Box {}) { mut v =>
+        v.col("screen", ui.Box { w: .Fill, h: .Fill }, |mut v| { gui_paint(s, mut v) })
+        v.on_input { move event =>
+            match event.kind {
+                .Text { text } => .Send(.Text { text: text.clone() })
+                .Key { key, .. } => .Send(.Key { key })
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn gui_on(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> ui.Cmds<GuiMsg> needs { std.sys.Clock } {
+    match msg {
+        .Tick => {
+            // Run frames to track wall time at PAL 50 Hz (20 ms/frame), so
+            // emulated time — and the KERNAL cursor blink — matches the
+            // original. One frame per Tick would run at ~45 Hz and drift.
+            if s.next_frame_at_ns == 0 {
+                s.next_frame_at_ns = std.sys.Clock.wall().ns.to_u64()
+            }
+            loop {
+                if std.sys.Clock.wall().ns.to_u64() < s.next_frame_at_ns { break }
+                let _ = try { C64.run_frame(mut s.c64)? } catch { std.Malformed { .. } => .Frame }
+                SoundBuffer.push(mut s.sound, C64.samples(s.c64))
+                let _ = SoundBuffer.drain(mut s.sound)
+                s.next_frame_at_ns = s.next_frame_at_ns + s.frame_ns
+            }
+            ui.Cmds.after(mut cmds, std.time.Duration { ns: 4000000 }, .Tick)
+        }
+        .Text { text } => {
+            if text.len() > 0 {
+                Keyboard.enqueue(mut s.c64.board.keyboard, text)
+            }
+            ui.Cmds.after(mut cmds, std.time.Duration { ns: 16000000 }, .Tick)
+        }
+        .Key { key } => {
+            match key {
+                .Enter => Keyboard.enqueue(mut s.c64.board.keyboard, "\n")
+                .Space => Keyboard.enqueue(mut s.c64.board.keyboard, " ")
+                .Backspace => Keyboard.enqueue(mut s.c64.board.keyboard, "\x08")
+                .Tab => Keyboard.enqueue(mut s.c64.board.keyboard, "\t")
+                // ESC is the host key for C64 RUN/STOP: press it while a
+                // BASIC program runs and KERNAL GETIN sees RUN/STOP, which
+                // stops the program and returns to READY.
+                .Escape => {
+                    // Hold RUN/STOP down for ~5 drains (20000 cycles each):
+                    // BASIC polls it via CHRIN once per statement, so a
+                    // single 20000-cycle press can fall between polls.
+                    for _ in 0..5 {
+                        s.c64.board.keyboard.queue.push(KeyEvent.new(.RunStop))
+                        s.c64.board.keyboard.queue_pressed.push(true)
+                    }
+                    s.c64.board.keyboard.queue.push(KeyEvent.new(.RunStop))
+                    s.c64.board.keyboard.queue_pressed.push(false)
+                }
+                _ => ()
+            }
+            ui.Cmds.after(mut cmds, std.time.Duration { ns: 16000000 }, .Tick)
+        }
+    }
+    move cmds
+}
+
+pub fn gui_main(c64: C64) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+    let state = GuiState.new(c64)
+    // ui.run has no initial-cmds hook, so run frames up front: the first
+    // paint already shows the machine past KERNAL reset (needs ~110+
+    // frames; 32 was still in the 0xFD33 reset loop), and the first
+    for _ in 0..150 {
+        let _ = try { C64.run_frame(mut state.c64)? } catch { std.Malformed { .. } => .Frame }
+    }
+    // Open at 2x the text width and 4:3 height so the screen fills the
+    // window instead of letterboxing with black bars.
+    ui.run("copper64", state.width.to_f32() * 2.0, state.width.to_f32() * 1.5, state, gui_draw, gui_on)
+}

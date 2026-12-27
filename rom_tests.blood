@@ -1,0 +1,13 @@
+namespace copper64
+
+test "rom new fills pattern" {
+    let rom = Rom.new(0x100, 0x8000, 0x94)
+    assert Rom.read(rom, 0x8000) == 0x94
+    assert Rom.read(rom, 0x80ff) == 0x94
+}
+
+test "rom new_with_data" {
+    let rom = Rom.new_with_data([0x94, 0x42], 0x0000)
+    assert Rom.read(rom, 0x0000) == 0x94
+    assert Rom.read(rom, 0x0001) == 0x42
+}

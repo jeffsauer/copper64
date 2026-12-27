@@ -1,0 +1,33 @@
+namespace copper64
+
+/// Port of crates/engine/src/chip/ram.rs: a flat byte-addressable memory.
+pub struct Ram {
+    pub data: Vec<u8>
+}
+
+pub fn Ram.new(capacity: u64) -> Ram {
+    Ram { data: Vec.filled<u8>(capacity, 0) }
+}
+
+pub fn Ram.read(r: Ram, address: u16) -> u8 {
+    r.data[address.to_u64()]
+}
+
+pub fn Ram.write(mut r: Ram, address: u16, value: u8) {
+    let i: u64 = address.to_u64()
+    r.data.items[i] = value
+}
+
+pub fn Ram.fill(mut r: Ram, pattern: u8) {
+    for i in 0..r.data.len() {
+        r.data.items[i] = pattern
+    }
+}
+
+pub fn Ram.load(mut r: Ram, bytes: [u8], offset: u16) {
+    let address: u16 = offset
+    for byte in bytes {
+        Ram.write(mut r, address, byte)
+        address = address.wrapping_add(1)
+    }
+}

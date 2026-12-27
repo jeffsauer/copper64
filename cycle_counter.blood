@@ -1,0 +1,42 @@
+namespace copper64
+
+/// Port of crates/engine/src/chip/cia/cycle_counter.rs.
+@derive(Copy)
+pub struct CycleCounter {
+    pub mask: u16
+    pub cycles: u16
+    pub feed: u16
+}
+
+pub fn CycleCounter.new(mask: u16) -> CycleCounter {
+    CycleCounter { mask, cycles: 0, feed: 0 }
+}
+
+pub fn CycleCounter.reset(mut c: CycleCounter) {
+    c.cycles = 0
+    c.feed = 0
+}
+
+pub fn CycleCounter.feed(mut c: CycleCounter, m: u16) {
+    c.cycles = c.cycles | m
+}
+
+pub fn CycleCounter.has_cycle(c: CycleCounter, m: u16) -> bool {
+    (c.cycles & m) != 0
+}
+
+pub fn CycleCounter.remove(mut c: CycleCounter, m: u16) {
+    c.cycles = c.cycles & (0xffff ^ m)
+}
+
+pub fn CycleCounter.clock(mut c: CycleCounter) {
+    c.cycles = ((c.cycles << 1) & c.mask) | c.feed
+}
+
+pub fn CycleCounter.autofeed(mut c: CycleCounter, m: u16, enabled: bool) {
+    if enabled {
+        c.feed = c.feed | m
+    } else {
+        c.feed = c.feed & (0xffff ^ m)
+    }
+}

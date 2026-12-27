@@ -1,0 +1,30 @@
+namespace copper64
+
+// Port of crates/engine/src/model.rs (headless fields only; VIC/SID
+// frame geometry is unported, see NOTES.md).
+
+@derive(Copy)
+pub struct SystemModel {
+    pub cpu_freq: u32
+    pub cycles_per_frame: u16
+    pub memory_size: u64
+    pub color_ram: u64
+    pub frame_width: u64
+    pub frame_height: u64
+    pub vic_model: VicModel
+    pub sid_model: SidModel
+    pub viewport_offset_x: u64
+    pub viewport_offset_y: u64
+    pub viewport_width: u64
+    pub viewport_height: u64
+}
+
+pub fn system_model_from(name: str) -> Option<SystemModel> {
+    match name {
+        "pal" => .Some(SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 })
+        "c64-pal" => .Some(SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 })
+        "ntsc" => .Some(SystemModel { cpu_freq: 1022727, cycles_per_frame: 17095, memory_size: 65536, color_ram: 1024, frame_width: 512, frame_height: 263, vic_model: .Mos6567, sid_model: .Mos6581, viewport_offset_x: 77, viewport_offset_y: 16, viewport_width: 418, viewport_height: 235 })
+        "c64-ntsc" => .Some(SystemModel { cpu_freq: 1022727, cycles_per_frame: 17095, memory_size: 65536, color_ram: 1024, frame_width: 512, frame_height: 263, vic_model: .Mos6567, sid_model: .Mos6581, viewport_offset_x: 77, viewport_offset_y: 16, viewport_width: 418, viewport_height: 235 })
+        _ => .None
+    }
+}

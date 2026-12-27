@@ -1,0 +1,80 @@
+namespace copper64
+
+test "timer count_delay_2c" {
+    let timer = Timer.new(.TimerA)
+    Timer.set_config(mut timer, 0x00)
+    Timer.set_latch_lo(mut timer, 0x02)
+    Timer.set_latch_hi(mut timer, 0x00)
+    Timer.clock(mut timer)
+    Timer.clock(mut timer)
+    Timer.set_config(mut timer, 0x01)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x02
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x02
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x01
+}
+
+test "timer load_delay_1c" {
+    let timer = Timer.new(.TimerA)
+    Timer.set_config(mut timer, 0x00)
+    Timer.set_latch_lo(mut timer, 0x02)
+    Timer.set_latch_hi(mut timer, 0x00)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x00
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x02
+}
+
+test "timer pb_output_pulse" {
+    let timer = Timer.new(.TimerA)
+    Timer.set_config(mut timer, 0x00)
+    Timer.set_latch_lo(mut timer, 0x02)
+    Timer.set_latch_hi(mut timer, 0x00)
+    Timer.clock(mut timer)
+    Timer.clock(mut timer)
+    Timer.set_config(mut timer, 0x03)
+    Timer.clock(mut timer)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x02
+    assert !Timer.get_pb_output(timer)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x01
+    assert !Timer.get_pb_output(timer)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x02
+    assert Timer.get_pb_output(timer)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x02
+    assert !Timer.get_pb_output(timer)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x01
+    assert !Timer.get_pb_output(timer)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x02
+    assert Timer.get_pb_output(timer)
+}
+
+test "timer reload_delay_0c" {
+    let timer = Timer.new(.TimerA)
+    Timer.set_config(mut timer, 0x00)
+    Timer.set_latch_lo(mut timer, 0x02)
+    Timer.set_latch_hi(mut timer, 0x00)
+    Timer.clock(mut timer)
+    Timer.clock(mut timer)
+    Timer.set_config(mut timer, 0x01)
+    Timer.clock(mut timer)
+    Timer.clock(mut timer)
+    Timer.clock(mut timer)
+    assert Timer.get_counter(timer) == 0x01
+    let output = Timer.clock(mut timer)
+    assert output
+    assert Timer.get_counter(timer) == 0x02
+}
+
+test "timer set_and_get_config" {
+    let timer = Timer.new(.TimerA)
+    Timer.set_config(mut timer, 0x29)
+    assert Timer.get_config(timer) == 0x29
+}

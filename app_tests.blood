@@ -1,0 +1,45 @@
+namespace copper64
+
+test "sound buffer push and drain" {
+    let s = SoundBuffer.new(8)
+    SoundBuffer.push(mut s, [1, 2, 3])
+    let out = SoundBuffer.drain(mut s)
+    assert out.len() == 3
+    assert out[0] == 1
+    assert out[2] == 3
+}
+
+test "audio renderer volume" {
+    let a = AudioRenderer.new()
+    AudioRenderer.set_volume(mut a, 50)
+    assert a.scaler == 2048
+    AudioRenderer.toggle_mute(mut a)
+    assert a.mute
+}
+
+test "keymap maps letters and digits" {
+    assert KeyMap.map_char(65, false) is .Some(ev) && ev.keycode is .A
+    assert KeyMap.map_char(49, false) is .Some(ev) && ev.keycode is .Num1
+    assert KeyMap.map_char(10, false) is .Some(ev) && ev.keycode is .Return
+}
+
+test "console parse" {
+    assert ConsoleCmd.parse("help") is .Some(.Help { .. })
+    assert ConsoleCmd.parse("load foo.prg") is .Some(.Load { path: "foo.prg" })
+    assert ConsoleCmd.parse("bogus") is .None
+}
+
+test "session runs a frame" {
+    let kernal = Vec.filled<u8>(0x2000, 0x00)
+    kernal[0x1ffc] = 0x00
+    kernal[0x1ffd] = 0x80
+    kernal[0x1ffe] = 0x00
+    kernal[0x1fff] = 0x80
+    let config = Config.new_with_roms(system_model_from("pal") ?? SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 }, Vec.filled<u8>(0x2000, 0x00), Vec.filled<u8>(0x1000, 0x00), kernal)
+    let c64 = C64.new(config)
+    C64.reset(mut c64, false)
+    C64.load(mut c64, [0x00], 0x8000)
+    let session = Session.new(c64, .Quit)
+    assert Session.update(mut session)?
+    assert session.c64.frame_count >= 1
+}

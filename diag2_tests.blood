@@ -1,0 +1,23 @@
+namespace copper64
+
+test "diag real roms basic ready" {
+    provide { std.sys.Host } {
+    let model = SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 }
+    let config = Config.new_with_roms(model, std.sys.Fs.read("res/rom/basic.rom")?, std.sys.Fs.read("res/rom/characters.rom")?, std.sys.Fs.read("res/rom/kernal.rom")?)
+    let c64 = C64.new(config)
+    C64.reset(mut c64, true)
+    for _ in 0..150 {
+        let _ = C64.run_frame(mut c64)?
+    }
+    // screen RAM at 0x0400 should hold BASIC greeting text, not zeros
+    let screen = Board.peek(c64.board, 0x0400)
+    let frame = C64.frame(c64)
+    let counts: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for px in frame { counts[px.to_u64() & 0x0f] = counts[px.to_u64() & 0x0f] + 1 }
+    std.sys.Stdio.write_out("pc=${BoardCpu.get_pc(c64.cpu)} frames=${c64.frame_count} screen=${screen} 0401=${Board.peek(c64.board, 0x0401)} 0402=${Board.peek(c64.board, 0x0402)}\n")?
+    assert c64.frame_count == 150
+    assert screen != 0
+    std.sys.Stdio.write_out("border=${c64.board.vic.border_unit.border_color} bg0=${c64.board.vic.gfx_seq.bg_color[0]}\n")?
+    assert counts[14] > 50000
+    }
+}

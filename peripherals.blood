@@ -1,0 +1,551 @@
+namespace copper64
+
+// Port of crates/engine/src/peripheral/{keyboard,joystick,datassette,
+// cartridge}.rs (Tape from crates/loader/src/tap.rs).
+
+@derive(Copy, Eq)
+pub enum Key {
+    Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
+    A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    Asterisk, At, Backspace, Caret, Colon, Comma, Dollar, Equals, Minus, Period, Plus, Return, Semicolon, Slash, Space,
+    CrsrDown, Ctrl, Home, Left, LGui, LShift, RunStop, CrsrRight, RShift,
+    F1, F3, F5, F7
+}
+
+@derive(Copy, Eq)
+pub struct KeyEvent { pub keycode: Key, pub modifier: Option<Key>, pub disable_shift: bool }
+
+pub fn KeyEvent.new(keycode: Key) -> KeyEvent { KeyEvent { keycode, modifier: .None, disable_shift: false } }
+pub fn KeyEvent.with_mod(keycode: Key, modifier: Key) -> KeyEvent { KeyEvent { keycode, modifier: .Some(modifier), disable_shift: false } }
+
+pub struct Keyboard {
+    pub matrix: Vec<u8>
+    pub queue: Vec<KeyEvent>
+    pub queue_pressed: Vec<bool>
+    pub disabled_shift: u8
+}
+
+pub fn Keyboard.new() -> Keyboard {
+    Keyboard { matrix: Vec.filled<u8>(16, 0), queue: Vec.new<KeyEvent>(), queue_pressed: Vec.new<bool>(), disabled_shift: 0 }
+}
+
+pub fn Keyboard.reset(mut k: Keyboard) {
+    k.matrix = Vec.filled<u8>(16, 0xff)
+    k.queue = Vec.new<KeyEvent>()
+    k.queue_pressed = Vec.new<bool>()
+}
+
+pub fn Keyboard.has_events(k: Keyboard) -> bool { k.queue.len() > 0 }
+
+pub fn Keyboard.enqueue(mut k: Keyboard, s: str) {
+    for i in 0..s.len() {
+        let ev = Keyboard.map_char(k, s.byte(i))
+        Keyboard.enqueue_event(mut k, ev)
+    }
+}
+
+pub fn Keyboard.enqueue_event(mut k: Keyboard, ev: KeyEvent) {
+    k.queue.push(ev)
+    k.queue_pressed.push(true)
+    k.queue.push(ev)
+    k.queue_pressed.push(false)
+}
+
+pub fn Keyboard.drain_event(mut k: Keyboard) {
+    if k.queue.len() > 0 {
+        let ev = k.queue[0]
+        let pressed = k.queue_pressed[0]
+        // remove head
+        let q = Vec.new<KeyEvent>()
+        let p = Vec.new<bool>()
+        for i in 1..k.queue.len() { q.push(k.queue[i]); p.push(k.queue_pressed[i]) }
+        k.queue = q
+        k.queue_pressed = p
+        if pressed { Keyboard.on_key_down(mut k, ev) } else { Keyboard.on_key_up(mut k, ev) }
+    }
+}
+
+priv fn Keyboard.map_char(k: Keyboard, b: u8) -> KeyEvent {
+    match b {
+        8 => KeyEvent.new(.Backspace)
+        10 => KeyEvent.new(.Return)
+        32 => KeyEvent.new(.Space)
+        33 => KeyEvent.with_mod(.Num1, .LShift)
+        34 => KeyEvent.with_mod(.Num2, .LShift)
+        35 => KeyEvent.with_mod(.Num3, .LShift)
+        36 => KeyEvent.with_mod(.Num4, .LShift)
+        37 => KeyEvent.with_mod(.Num5, .LShift)
+        38 => KeyEvent.with_mod(.Num6, .LShift)
+        39 => KeyEvent.with_mod(.Num7, .LShift)
+        40 => KeyEvent.with_mod(.Num8, .LShift)
+        41 => KeyEvent.with_mod(.Num9, .LShift)
+        42 => KeyEvent.new(.Asterisk)
+        43 => KeyEvent.new(.Plus)
+        44 => KeyEvent.new(.Comma)
+        45 => KeyEvent.new(.Minus)
+        46 => KeyEvent.new(.Period)
+        47 => KeyEvent.new(.Slash)
+        48 => KeyEvent.new(.Num0)
+        49 => KeyEvent.new(.Num1)
+        50 => KeyEvent.new(.Num2)
+        51 => KeyEvent.new(.Num3)
+        52 => KeyEvent.new(.Num4)
+        53 => KeyEvent.new(.Num5)
+        54 => KeyEvent.new(.Num6)
+        55 => KeyEvent.new(.Num7)
+        56 => KeyEvent.new(.Num8)
+        57 => KeyEvent.new(.Num9)
+        58 => KeyEvent.new(.Colon)
+        59 => KeyEvent.new(.Semicolon)
+        60 => KeyEvent.with_mod(.Comma, .LShift)
+        61 => KeyEvent.new(.Equals)
+        62 => KeyEvent.with_mod(.Period, .LShift)
+        63 => KeyEvent.with_mod(.Slash, .LShift)
+        64 => KeyEvent.new(.At)
+        65 | 97 => KeyEvent.new(.A)
+        66 | 98 => KeyEvent.new(.B)
+        67 | 99 => KeyEvent.new(.C)
+        68 | 100 => KeyEvent.new(.D)
+        69 | 101 => KeyEvent.new(.E)
+        70 | 102 => KeyEvent.new(.F)
+        71 | 103 => KeyEvent.new(.G)
+        72 | 104 => KeyEvent.new(.H)
+        73 | 105 => KeyEvent.new(.I)
+        74 | 106 => KeyEvent.new(.J)
+        75 | 107 => KeyEvent.new(.K)
+        76 | 108 => KeyEvent.new(.L)
+        77 | 109 => KeyEvent.new(.M)
+        78 | 110 => KeyEvent.new(.N)
+        79 | 111 => KeyEvent.new(.O)
+        80 | 112 => KeyEvent.new(.P)
+        81 | 113 => KeyEvent.new(.Q)
+        82 | 114 => KeyEvent.new(.R)
+        83 | 115 => KeyEvent.new(.S)
+        84 | 116 => KeyEvent.new(.T)
+        85 | 117 => KeyEvent.new(.U)
+        86 | 118 => KeyEvent.new(.V)
+        87 | 119 => KeyEvent.new(.W)
+        88 | 120 => KeyEvent.new(.X)
+        89 | 121 => KeyEvent.new(.Y)
+        90 | 122 => KeyEvent.new(.Z)
+        94 => KeyEvent.new(.Caret)
+        _ => KeyEvent.new(.Space)
+    }
+}
+
+priv fn Keyboard.map_keycode(keycode: Key) -> (u64, u64) {
+    match keycode {
+        .Backspace => (0, 0)
+        .Return => (0, 1)
+        .CrsrRight => (0, 2)
+        .F7 => (0, 3)
+        .F1 => (0, 4)
+        .F3 => (0, 5)
+        .F5 => (0, 6)
+        .CrsrDown => (0, 7)
+        .Num3 => (1, 0)
+        .W => (1, 1)
+        .A => (1, 2)
+        .Num4 => (1, 3)
+        .Z => (1, 4)
+        .S => (1, 5)
+        .E => (1, 6)
+        .LShift => (1, 7)
+        .Num5 => (2, 0)
+        .R => (2, 1)
+        .D => (2, 2)
+        .Num6 => (2, 3)
+        .C => (2, 4)
+        .F => (2, 5)
+        .T => (2, 6)
+        .X => (2, 7)
+        .Num7 => (3, 0)
+        .Y => (3, 1)
+        .G => (3, 2)
+        .Num8 => (3, 3)
+        .B => (3, 4)
+        .H => (3, 5)
+        .U => (3, 6)
+        .V => (3, 7)
+        .Num9 => (4, 0)
+        .I => (4, 1)
+        .J => (4, 2)
+        .Num0 => (4, 3)
+        .M => (4, 4)
+        .K => (4, 5)
+        .O => (4, 6)
+        .N => (4, 7)
+        .Plus => (5, 0)
+        .P => (5, 1)
+        .L => (5, 2)
+        .Minus => (5, 3)
+        .Period => (5, 4)
+        .Colon => (5, 5)
+        .At => (5, 6)
+        .Comma => (5, 7)
+        .Dollar => (6, 0)
+        .Asterisk => (6, 1)
+        .Semicolon => (6, 2)
+        .Home => (6, 3)
+        .RShift => (6, 4)
+        .Equals => (6, 5)
+        .Caret => (6, 6)
+        .Slash => (6, 7)
+        .Num1 => (7, 0)
+        .Left => (7, 1)
+        .Ctrl => (7, 2)
+        .Num2 => (7, 3)
+        .Space => (7, 4)
+        .LGui => (7, 5)
+        .Q => (7, 6)
+        .RunStop => (7, 7)
+    }
+}
+
+pub fn Keyboard.on_key_down(mut k: Keyboard, ev: KeyEvent) {
+    Keyboard.set_key(mut k, ev.keycode, true)
+    if ev.modifier is .Some(modifier) {
+        Keyboard.set_key(mut k, modifier, true)
+    }
+    if ev.disable_shift {
+        if Keyboard.is_pressed(k, .LShift) {
+            Keyboard.set_key(mut k, .LShift, false)
+            k.disabled_shift = k.disabled_shift | 1
+        }
+        if Keyboard.is_pressed(k, .RShift) {
+            Keyboard.set_key(mut k, .RShift, false)
+            k.disabled_shift = k.disabled_shift | 2
+        }
+    }
+}
+
+pub fn Keyboard.on_key_up(mut k: Keyboard, ev: KeyEvent) {
+    Keyboard.set_key(mut k, ev.keycode, false)
+    if ev.modifier is .Some(modifier) {
+        Keyboard.set_key(mut k, modifier, false)
+    }
+    if ev.disable_shift {
+        if (k.disabled_shift & 1) != 0 { Keyboard.set_key(mut k, .LShift, true) }
+        if (k.disabled_shift & 2) != 0 { Keyboard.set_key(mut k, .RShift, true) }
+        k.disabled_shift = 0
+    }
+}
+
+pub fn Keyboard.set_key(mut k: Keyboard, keycode: Key, enabled: bool) {
+    let mapping = Keyboard.map_keycode(keycode)
+    let bit_value: u8 = if enabled { 0 } else { 1 }
+    k.matrix[mapping.0] = (k.matrix[mapping.0] & (0xff ^ ((1 << mapping.1).to_u8()))) | ((bit_value.to_u64() << mapping.1).to_u8())
+    k.matrix[8 + mapping.1] = (k.matrix[8 + mapping.1] & (0xff ^ ((1 << mapping.0).to_u8()))) | ((bit_value.to_u64() << mapping.0).to_u8())
+}
+
+priv fn Keyboard.is_pressed(k: Keyboard, keycode: Key) -> bool {
+    let mapping = Keyboard.map_keycode(keycode)
+    (k.matrix[mapping.0] & ((1 << mapping.1).to_u8())) == 0
+}
+
+pub fn Keyboard.get_row(k: Keyboard, row: u64) -> u8 { k.matrix[row] }
+pub fn Keyboard.get_col(k: Keyboard, col: u64) -> u8 { k.matrix[8 + col] }
+
+pub fn Keyboard.scan_port_a(k: Keyboard, port_b: u8) -> u8 {
+    let result: u8 = 0xff
+    for col in 0..8 {
+        if (port_b & ((1 << col).to_u8())) == 0 {
+            result = result & k.matrix[8 + col]
+        }
+    }
+    result
+}
+
+pub fn Keyboard.scan_port_b(k: Keyboard, port_a: u8) -> u8 {
+    let result: u8 = 0xff
+    for row in 0..8 {
+        if (port_a & ((1 << row).to_u8())) == 0 {
+            result = result & k.matrix[row]
+        }
+    }
+    result
+}
+
+@derive(Copy, Eq)
+pub enum JoyButton { Up, Down, Left, Right, Fire }
+
+@derive(Copy, Eq)
+pub struct Joystick { pub state: u8 }
+
+pub fn Joystick.new() -> Joystick { Joystick { state: 0 } }
+pub fn Joystick.reset(mut j: Joystick) { j.state = 0 }
+pub fn Joystick.press(mut j: Joystick, button: JoyButton) {
+    let bit: u64 = match button { .Up => 0, .Down => 1, .Left => 2, .Right => 3, .Fire => 4 }
+    j.state = j.state | ((1 << bit).to_u8())
+}
+pub fn Joystick.release(mut j: Joystick, button: JoyButton) {
+    let bit: u64 = match button { .Up => 0, .Down => 1, .Left => 2, .Right => 3, .Fire => 4 }
+    j.state = j.state & (0xff ^ ((1 << bit).to_u8()))
+}
+pub fn Joystick.port_lines(j: Joystick) -> u8 { 0xff ^ j.state }
+
+pub struct TapTape { pub version: u8, pub data: Vec<u8>, pub pos: u64 }
+
+pub fn TapTape.new(version: u8, data: Vec<u8>) -> TapTape { TapTape { version, data: data.clone(), pos: 0 } }
+
+pub fn TapTape.read_pulse(mut t: TapTape) -> Option<u32> {
+    if t.pos < t.data.len() {
+        let value = t.data[t.pos].to_u32()
+        t.pos = t.pos + 1
+        if value != 0 {
+            .Some(value << 3)
+        } else {
+            if t.version == 0 {
+                .Some(256 << 3)
+            } else {
+                let byte1 = t.data[t.pos].to_u32()
+                let byte2 = t.data[t.pos + 1].to_u32()
+                let byte3 = t.data[t.pos + 2].to_u32()
+                t.pos = t.pos + 3
+                .Some((byte3 << 16) | (byte2 << 8) | byte1)
+            }
+        }
+    } else {
+        .None
+    }
+}
+
+pub fn TapTape.seek(mut t: TapTape, pos: u64) -> bool {
+    if pos < t.data.len() { t.pos = pos; true } else { false }
+}
+
+@derive(Copy, Eq)
+pub struct Pulse { pub low_cycles: u32, pub remaining_cycles: u32 }
+
+pub fn Pulse.new(length: u32, duty: u32) -> Pulse {
+    Pulse { low_cycles: length * (100 - duty) / 100, remaining_cycles: length }
+}
+pub fn Pulse.is_done(p: Pulse) -> bool { p.remaining_cycles == 0 }
+pub fn Pulse.advance(mut p: Pulse) -> bool {
+    p.remaining_cycles = p.remaining_cycles - 1
+    if p.low_cycles == 0 {
+        true
+    } else {
+        p.low_cycles = p.low_cycles - 1
+        false
+    }
+}
+
+pub struct Datassette {
+    pub playing: bool
+    pub tape: Option<TapTape>
+    pub current_pulse: Pulse
+}
+
+pub fn Datassette.new() -> Datassette {
+    Datassette { playing: false, tape: .None, current_pulse: Pulse.new(0, 50) }
+}
+
+pub fn Datassette.reset(mut d: Datassette, mut cpu_port: IoPort) {
+    cpu_port.input = cpu_port.input | 0x10
+    d.playing = false
+    d.current_pulse = Pulse.new(0, 50)
+    if d.tape.clone() is .Some(t) {
+        let t2 = t
+        TapTape.seek(mut t2, 0)
+        d.tape = .Some(t2)
+    }
+}
+
+pub fn Datassette.clock(mut d: Datassette, mut cpu_port: IoPort, mut flag: Pin) {
+    if Datassette.is_playing(d, cpu_port) && d.tape is .Some(_) {
+        if Pulse.is_done(d.current_pulse) {
+            if d.tape.clone() is .Some(t) {
+                let t2 = t
+                if TapTape.read_pulse(mut t2) is .Some(pulse) {
+                    d.tape = .Some(t2)
+                    d.current_pulse = Pulse.new(pulse, 50)
+                } else {
+                    d.tape = .Some(t2)
+                    Datassette.stop(mut d, mut cpu_port)
+                }
+            }
+        }
+        if !Pulse.is_done(d.current_pulse) {
+            Pin.set_active(mut flag, Pulse.advance(mut d.current_pulse))
+        }
+    }
+}
+
+pub fn Datassette.attach(mut d: Datassette, tape: TapTape) { d.tape = .Some(tape.clone()) }
+pub fn Datassette.detach(mut d: Datassette, mut cpu_port: IoPort) {
+    Datassette.stop(mut d, mut cpu_port)
+    d.tape = .None
+}
+pub fn Datassette.is_playing(d: Datassette, cpu_port: IoPort) -> bool {
+    let motor_on = (cpu_port.output & 0x20) == 0 || (cpu_port.direction & 0x20) == 0
+    d.playing && motor_on
+}
+pub fn Datassette.play(mut d: Datassette, mut cpu_port: IoPort) {
+    if d.tape.clone() is .Some(_) {
+        cpu_port.input = cpu_port.input & (0xff ^ 0x10)
+        d.playing = true
+    }
+}
+pub fn Datassette.stop(mut d: Datassette, mut cpu_port: IoPort) {
+    cpu_port.input = cpu_port.input | 0x10
+    d.playing = false
+}
+
+@derive(Copy, Eq)
+pub enum HwType { Normal, EasyFlash, Final3, GameSystem, MagicDesk, SimonsBasic, OceanType1 }
+
+pub fn HwType.from_value(v: u8) -> HwType {
+    match v {
+        0 => .Normal
+        3 => .Final3
+        4 => .SimonsBasic
+        5 => .OceanType1
+        15 => .GameSystem
+        19 => .MagicDesk
+        32 => .EasyFlash
+        _ => .Normal
+    }
+}
+
+pub fn HwType.is_mirrowed(h: HwType) -> bool {
+    match h { .OceanType1 | .MagicDesk | .Normal => true, _ => false }
+}
+
+pub struct Cartridge {
+    pub version: u16
+    pub hw_type: HwType
+    pub exrom: bool
+    pub game: bool
+    pub banks: Vec<Option<Chip>>
+    pub bank_lo: Option<u64>
+    pub bank_hi: Option<u64>
+    pub io_exrom: bool
+    pub io_game: bool
+    pub reg_value: u8
+}
+
+pub fn Cartridge.new(version: u16, hw_type: HwType, exrom: bool, game: bool) -> Cartridge {
+    Cartridge {
+        version, hw_type, exrom, game,
+        banks: Vec.filled<Option<Chip>>(64, .None),
+        bank_lo: .None, bank_hi: .None,
+        io_exrom: true, io_game: true, reg_value: 0,
+    }
+}
+
+pub fn Cartridge.add(mut c: Cartridge, chip: Chip) {
+    c.banks[chip.bank_number.to_u64()] = .Some(chip.clone())
+}
+
+pub fn Cartridge.reset(mut c: Cartridge) {
+    c.bank_lo = .None
+    c.bank_hi = .None
+    c.io_exrom = c.exrom
+    c.io_game = c.game
+    if c.banks.len() > 0 {
+        Cartridge.switch_bank(mut c, 0)
+    }
+}
+
+pub fn Cartridge.read(mut c: Cartridge, address: u16) -> Option<u8> {
+    if address >= 0xde00 && address <= 0xdfff {
+        .Some(Cartridge.read_io(mut c, address))
+    } else {
+        Cartridge.peek(c, address)
+    }
+}
+
+pub fn Cartridge.peek(c: Cartridge, address: u16) -> Option<u8> {
+    if address >= 0x8000 && address <= 0x9fff {
+        if c.bank_lo is .Some(bank_num) {
+            if c.banks[bank_num] is .Some(bank) {
+                .Some(bank.data[(address - 0x8000).to_u64()])
+            } else { .None }
+        } else { .None }
+    } else if address >= 0xa000 && address <= 0xbfff {
+        if c.bank_hi is .Some(bank_num) {
+            if c.banks[bank_num] is .Some(bank) {
+                if bank.offset == 0x8000 {
+                    .Some(bank.data[(address - 0x8000).to_u64()])
+                } else {
+                    .Some(bank.data[(address - 0xa000).to_u64()])
+                }
+            } else { .None }
+        } else { .None }
+    } else if address >= 0xde00 && address <= 0xdfff {
+        .Some(c.reg_value)
+    } else {
+        .None
+    }
+}
+
+pub fn Cartridge.write(mut c: Cartridge, address: u16, value: u8) -> bool {
+    if address >= 0xde00 && address <= 0xdfff {
+        Cartridge.write_io(mut c, address, value)
+    } else {
+        false
+    }
+}
+
+priv fn Cartridge.read_io(mut c: Cartridge, address: u16) -> u8 {
+    if c.hw_type is .GameSystem && address >= 0xde00 && address <= 0xdeff {
+        Cartridge.switch_bank(mut c, (address & 0x3f).to_u8())
+    }
+    c.reg_value
+}
+
+priv fn Cartridge.write_io(mut c: Cartridge, address: u16, value: u8) -> bool {
+    c.reg_value = value
+    let io_changed: bool = false
+    if c.hw_type is .EasyFlash {
+        if address == 0xde00 { Cartridge.switch_bank(mut c, value & 0x3f) }
+    } else if c.hw_type is .Final3 {
+        if address == 0xde00 { Cartridge.switch_bank(mut c, value - 0x40) }
+    } else if c.hw_type is .MagicDesk {
+        if address == 0xde00 {
+            if (value & 0x80) == 0 {
+                Cartridge.switch_bank(mut c, value & 0x3f)
+                c.io_exrom = c.exrom
+                c.io_game = c.game
+                io_changed = true
+            } else {
+                c.io_exrom = true
+                c.io_game = true
+                io_changed = true
+            }
+        }
+    } else if c.hw_type is .Normal {
+        if address == 0xde00 { Cartridge.switch_bank(mut c, value & 0x3f) }
+    } else if c.hw_type is .OceanType1 {
+        if address == 0xde00 && (value & 0x80) != 0 { Cartridge.switch_bank(mut c, value & 0x3f) }
+    } else if c.hw_type is .SimonsBasic {
+        if address == 0xde00 {
+            c.io_game = value == 0x01
+            io_changed = true
+        }
+    }
+    io_changed
+}
+
+priv fn Cartridge.switch_bank(mut c: Cartridge, bank_number: u8) {
+    if c.banks[bank_number.to_u64()] is .Some(bank) {
+        if bank.offset == 0x8000 {
+            c.bank_lo = .Some(bank.bank_number.to_u64())
+            if HwType.is_mirrowed(c.hw_type) {
+                c.bank_hi = c.bank_lo
+            } else {
+                c.bank_hi = .None
+            }
+        } else if bank.offset == 0xa000 {
+            c.bank_hi = .Some(bank.bank_number.to_u64())
+            if HwType.is_mirrowed(c.hw_type) {
+                c.bank_lo = c.bank_hi
+            } else {
+                c.bank_lo = .None
+            }
+        }
+    }
+}
+
+pub fn Cartridge.io_config(c: Cartridge) -> (bool, bool) { (c.io_exrom, c.io_game) }

@@ -1,0 +1,23 @@
+namespace copper64
+
+test "disassemble lda immediate" {
+    let d = Disassembler.new([0xa9, 0x42, 0x00], 0x1000)
+    let (ins, len) = Disassembler.disassemble(d, 0x1000)
+    assert len == 2
+    assert ins is .LDA { operand: .Immediate { value: 0x42 } }
+}
+
+test "disassemble jmp absolute" {
+    let d = Disassembler.new([0x4c, 0x00, 0x80], 0x1000)
+    let (ins, len) = Disassembler.disassemble(d, 0x1000)
+    assert len == 3
+    assert ins is .JMP { operand: .Absolute { value: 0x8000 } }
+}
+
+test "breakpoint manager" {
+    let e = DebugExecutor.new()
+    DebugExecutor.set_breakpoint(mut e, 0x1000)
+    assert DebugExecutor.has_breakpoints(e)
+    assert DebugExecutor.check_breakpoint(mut e, 0x1000)
+    assert !DebugExecutor.check_breakpoint(mut e, 0x2000)
+}

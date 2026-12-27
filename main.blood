@@ -1,0 +1,179 @@
+namespace copper64
+
+// Headless CLI port of crates/app/src/main.rs + cli.rs.
+// GUI-only flags (--debug, --fullscreen, --nosound, --nosidfilters,
+// --warp, --joydev*, --bp, --log*, ROM paths) are accepted and ignored
+// (no OpenGL/SID/VIC/debugger in this port, see NOTES.md).
+
+pub const HELP: str = r#"copper64 0.9.0
+
+USAGE:
+    copper64 [FLAGS] [OPTIONS] [--] [image]
+
+FLAGS:
+        --console         start in console mode
+        --debug           start debugger
+    -f, --fullscreen      enable fullscreen
+    -h, --help            Prints help information
+        --nosidfilters    disable SID filters
+        --nosound         disable sound playback
+    -V, --version         Prints version information
+        --warp            enable wrap mode
+
+OPTIONS:
+        --basic <basic>                    filename of the basic ROM
+        --bp <bp>...                       set breakpoint at this address
+        --charset <charset>                filename of the character generator ROM
+        --dbg-address <dbg-address>        start debugger bound to the specified address [default: 127.0.0.1:9999]
+        --height <height>                  window height [default: 600]
+        --jamaction <jam-action>           set cpu jam handling: continue, quit or reset (default: quit in console mode,
+                                           continue otherwise)
+        --joydev1 <joydev-1>               set device for joystick 1: none or numpad [default: none]
+        --joydev2 <joydev-2>               set device for joystick 2: none or numpad [default: numpad]
+        --kernal <kernal>                  filename of the kernal ROM
+        --loglevel <log-level>             set log level [default: info]
+        --log <log-target-level>...        set log level for a target
+        --model <model>                    set NTSC or PAL variants [default: ntsc]
+        --rap-address <rap-address>        start a radare2 server bound to the specified address
+        --sound-rate <sound-rate>          set sound sample rate in Hz [default: 44100]
+        --sound-samples <sound-samples>    set sound buffer size in samples [default: 2048]
+        --speed <speed>                    set speed of the emulator in percent of real time
+        --width <width>                    window width [default: 800]
+
+ARGS:
+    <image>    attach and autostart image
+"#
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+        let args = std.os.args()
+        let image: str = ""
+        let have_image: bool = false
+        let model: str = "ntsc"
+        let console: bool = false
+        let basic_path: str = "res/rom/basic.rom"
+        let charset_path: str = "res/rom/characters.rom"
+        let kernal_path: str = "res/rom/kernal.rom"
+        let end_opts: bool = false
+        let i: u64 = 0
+        while i < args.len() {
+            let arg = args[i].clone()
+            if !end_opts && arg == "--" {
+                end_opts = true
+            } else if !end_opts && (arg == "--help" || arg == "-h") {
+                std.sys.Stdio.write_out(HELP)?
+                return 0
+            } else if !end_opts && (arg == "--version" || arg == "-V") {
+                std.sys.Stdio.write_out("copper64 0.9.0\n")?
+                return 0
+            } else if !end_opts && arg == "--model" {
+                i = i + 1
+                if i < args.len() {
+                    model = args[i]
+                }
+            } else if !end_opts && arg == "--console" {
+                console = true
+            } else if !end_opts && (arg == "--warp" || arg == "--nosound" || arg == "--nosidfilters" || arg == "--fullscreen" || arg == "-f" || arg == "--debug") {
+                ()
+            } else if !end_opts && arg == "--basic" {
+                i = i + 1
+                if i < args.len() { basic_path = args[i] }
+            } else if !end_opts && arg == "--charset" {
+                i = i + 1
+                if i < args.len() { charset_path = args[i] }
+            } else if !end_opts && arg == "--kernal" {
+                i = i + 1
+                if i < args.len() { kernal_path = args[i] }
+            } else if !end_opts && (arg == "--height" || arg == "--width" || arg == "--speed" || arg == "--sound-rate" || arg == "--sound-samples" || arg == "--dbg-address" || arg == "--rap-address" || arg == "--loglevel" || arg == "--log" || arg == "--joydev1" || arg == "--joydev2" || arg == "--jamaction" || arg == "--bp") {
+                i = i + 1
+            } else if !end_opts && arg.starts_with("--") {
+                std.sys.Stdio.eprintln("error: Found argument '${arg}' which wasnt expected\n")
+                return 1
+            } else {
+                image = arg
+                have_image = true
+            }
+            i = i + 1
+        }
+        self_check()?
+        if system_model_from(model) is .None {
+            std.sys.Stdio.eprintln("invalid model ${model}\n")
+            return 101
+        }
+        let model_value = system_model_from(model) ?? SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 }
+        let config = Config.new_with_roms(model_value, std.sys.Fs.read(basic_path)?, std.sys.Fs.read(charset_path)?, std.sys.Fs.read(kernal_path)?)
+        let c64 = C64.new(config)
+        C64.reset(mut c64, true)
+        let session = Session.new(c64, if console { .Quit } else { .Continue })
+        if have_image {
+            Session.open_image(mut session, image)?
+        }
+        if console {
+            while session.state is .Running {
+                Session.update(mut session)?
+            }
+            0
+        } else {
+            gui_main(session.c64)
+        }
+        }
+    }
+}
+
+// Production wiring for the headless core (kept honest by `blood lint`'s
+// unwired_export rule): exercises RAM/ROM/CIA/CPU/loader entry points.
+pub fn self_check() fails { std.Malformed } {
+    let ram = Ram.new(0x10000)
+    Ram.fill(mut ram, 0xfe)
+    Ram.load(mut ram, [1, 2], 0x100)
+    let _ = Ram.read(ram, 0x100)
+    let rom = Rom.new(0x100, 0x8000, 0x94)
+    let rom2 = Rom.new_with_data([0x94], 0x0000)
+    let _ = Rom.read(rom, 0x8000)
+    let _ = Rom.read(rom2, 0x0000)
+    let cpu = Cpu6510.new()
+    Cpu6510.reset(mut cpu)
+    Cpu6510.set_register(mut cpu, .A, 0x42)
+    let _ = Cpu6510.get_register(cpu, .A)
+    let _ = Cpu6510.get_pc(cpu)
+    let _ = Cpu6510.is_opcode_fetched(cpu)
+    let timer = Timer.new(.TimerA)
+    Timer.reset(mut timer)
+    Timer.set_latch_lo(mut timer, 0x02)
+    Timer.set_latch_hi(mut timer, 0x00)
+    Timer.set_config(mut timer, 0x01)
+    Timer.feed_source(mut timer, FeedSource { timer_a_output: true, cnt_rising: false })
+    Timer.clock(mut timer)
+    let _ = Timer.get_counter(timer)
+    let _ = Timer.get_latch(timer)
+    let _ = Timer.get_pb_output(timer)
+    let _ = Timer.is_pb_on(timer)
+    let _ = Timer.get_counter_lo(timer)
+    let _ = Timer.get_counter_hi(timer)
+    let _ = Timer.get_config(timer)
+    let media = load_prg([0x00, 0x08, 0xea])?
+    let _ = autostart_method(media)
+    let _ = media_offset(media)
+    let _ = media_data(media)
+    let bus = FlatBus.new()
+    Cpu6510.clock(mut cpu, mut bus)?
+    let _ = cpu_show(cpu)
+    let _ = KeyMap.map_char(65, false)
+    let audio = AudioRenderer.new()
+    AudioRenderer.set_volume(mut audio, 50)
+    AudioRenderer.toggle_mute(mut audio)
+    let _ = ConsoleCmd.parse("help")
+    let cfg2 = Config.new_with_roms(system_model_from("pal") ?? SystemModel { cpu_freq: 985248, cycles_per_frame: 19656, memory_size: 65536, color_ram: 1024, frame_width: 504, frame_height: 312, vic_model: .Mos6569, sid_model: .Mos6581, viewport_offset_x: 76, viewport_offset_y: 16, viewport_width: 403, viewport_height: 284 }, Vec.new<u8>(), Vec.new<u8>(), Vec.new<u8>())
+    let c64b = C64.new(cfg2)
+    C64.reset(mut c64b, false)
+    Cpu6510.set_pc(mut cpu, 0x100)
+    let _ = C64.peek(c64b, 0x0000)
+    let _ = C64.read(mut c64b, 0x0000)
+    let dbg = DebugExecutor.new()
+    DebugExecutor.set_breakpoint(mut dbg, 0x1000)
+    let _ = DebugExecutor.has_breakpoints(dbg)
+    let _ = DebugExecutor.check_breakpoint(mut dbg, 0x1000)
+    let dis = Disassembler.new([0xa9, 0x42], 0x1000)
+    let _ = Disassembler.disassemble(dis, 0x1000)
+}

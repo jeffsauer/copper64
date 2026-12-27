@@ -1,0 +1,14 @@
+namespace copper64
+
+test "esc enqueues run/stop press and release" {
+    let k = Keyboard.new()
+    Keyboard.reset(mut k)
+    Keyboard.enqueue_event(mut k, KeyEvent.new(.RunStop))
+    assert k.queue.len() == 2
+    Keyboard.drain_event(mut k)
+    assert (Keyboard.get_row(k, 7) & 0x80) == 0
+    assert (Keyboard.get_col(k, 7) & 0x80) == 0
+    Keyboard.drain_event(mut k)
+    assert (Keyboard.get_row(k, 7) & 0x80) != 0
+    assert (Keyboard.get_col(k, 7) & 0x80) != 0
+}

@@ -1,0 +1,1028 @@
+namespace copper64
+
+// Port of crates/engine/src/chip/vic/{vic,border_unit,gfx_sequencer,
+// mux_unit,sprite_sequencer,spec,vic_bus}.rs.
+
+@derive(Copy, Eq)
+pub enum VicModel { Mos6567, Mos6569 }
+
+@derive(Copy, Eq)
+pub enum GfxMode { Text, McText, Bitmap, McBitmap, EcmText, InvalidText, InvalidBitmap1, InvalidBitmap2 }
+
+pub fn GfxMode.from_value(v: u8) -> GfxMode {
+    match v {
+        0 => .Text
+        1 => .McText
+        2 => .Bitmap
+        3 => .McBitmap
+        4 => .EcmText
+        5 => .InvalidText
+        6 => .InvalidBitmap1
+        _ => .InvalidBitmap2
+    }
+}
+
+pub fn GfxMode.value(m: GfxMode) -> u8 {
+    match m {
+        .Text => 0
+        .McText => 1
+        .Bitmap => 2
+        .McBitmap => 3
+        .EcmText => 4
+        .InvalidText => 5
+        .InvalidBitmap1 => 6
+        .InvalidBitmap2 => 7
+    }
+}
+
+@derive(Copy, Eq)
+pub struct GfxOut { pub color: u8, pub fg: bool }
+
+pub struct GfxSequencer {
+    pub mode: GfxMode
+    pub bg_color: Vec<u8>
+    pub c_data: u8
+    pub c_color: u8
+    pub g_data: u8
+    pub data: u8
+    pub mc_cycle: bool
+    pub output: GfxOut
+}
+
+pub fn GfxSequencer.new() -> GfxSequencer {
+    GfxSequencer { mode: .Text, bg_color: [0u8, 0, 0, 0].to_vec(), c_data: 0, c_color: 0, g_data: 0, data: 0, mc_cycle: false, output: GfxOut { color: 0, fg: false } }
+}
+
+pub fn GfxSequencer.reset(mut g: GfxSequencer) {
+    g.mode = .Text
+    g.bg_color = [0x06u8, 0, 0, 0].to_vec()
+    g.c_data = 0
+    g.c_color = 0
+    g.g_data = 0
+    g.data = 0
+    g.mc_cycle = false
+    g.output = GfxOut { color: 0, fg: false }
+}
+
+pub fn GfxSequencer.set_data(mut g: GfxSequencer, c_data: u8, c_color: u8, g_data: u8) {
+    g.c_data = c_data
+    g.c_color = c_color
+    g.g_data = g_data
+}
+
+pub fn GfxSequencer.load_data(mut g: GfxSequencer) { g.data = g.g_data }
+
+@overflow(wrap)
+pub fn GfxSequencer.clock(mut g: GfxSequencer) {
+    if !g.mc_cycle {
+        g.output = match g.mode {
+            .Text => if (g.data & 0x80) != 0 { GfxOut { color: g.c_color, fg: true } } else { GfxOut { color: g.bg_color[0], fg: false } }
+            .McText => {
+                if (g.c_color & 0x08) != 0 {
+                    g.mc_cycle = true
+                    match g.data >> 6 {
+                        0 => GfxOut { color: g.bg_color[0], fg: false }
+                        1 => GfxOut { color: g.bg_color[1], fg: false }
+                        2 => GfxOut { color: g.bg_color[2], fg: true }
+                        _ => GfxOut { color: g.c_color & 0x07, fg: true }
+                    }
+                } else if (g.data & 0x80) != 0 {
+                    GfxOut { color: g.c_color, fg: true }
+                } else {
+                    GfxOut { color: g.bg_color[0], fg: false }
+                }
+            }
+            .Bitmap => if (g.data & 0x80) != 0 { GfxOut { color: g.c_data >> 4, fg: true } } else { GfxOut { color: g.c_data & 0x0f, fg: false } }
+            .McBitmap => {
+                g.mc_cycle = true
+                match g.data >> 6 {
+                    0 => GfxOut { color: g.bg_color[0], fg: false }
+                    1 => GfxOut { color: g.c_data >> 4, fg: false }
+                    2 => GfxOut { color: g.c_data & 0x0f, fg: true }
+                    _ => GfxOut { color: g.c_color, fg: true }
+                }
+            }
+            .EcmText => if (g.data & 0x80) != 0 { GfxOut { color: g.c_color, fg: true } } else { GfxOut { color: g.bg_color[(g.c_data >> 6).to_u64()], fg: false } }
+            _ => GfxOut { color: 0, fg: false }
+        }
+        if g.mc_cycle {
+            g.data = g.data << 2
+        } else {
+            g.data = g.data << 1
+        }
+    } else {
+        g.mc_cycle = false
+    }
+}
+
+@derive(Copy, Eq)
+pub struct BorderUnit {
+    pub border_color: u8
+    pub csel: bool
+    pub rsel: bool
+    pub main_flop: bool
+    pub vertical_flop: bool
+}
+
+pub fn BorderUnit.new() -> BorderUnit { BorderUnit { border_color: 0x0e, csel: true, rsel: true, main_flop: false, vertical_flop: false } }
+
+pub fn BorderUnit.reset(mut b: BorderUnit) {
+    b.border_color = 0x0e
+    b.csel = true
+    b.rsel = true
+    b.main_flop = false
+    b.vertical_flop = false
+}
+
+pub fn BorderUnit.is_enabled(b: BorderUnit) -> bool { b.main_flop || b.vertical_flop }
+
+pub fn BorderUnit.update_vertical_flop(mut b: BorderUnit, y: u16, den: bool) {
+    if b.rsel {
+        if y == 51 && den { b.vertical_flop = false } else if y == 251 { b.vertical_flop = true }
+    } else {
+        if y == 55 && den { b.vertical_flop = false } else if y == 247 { b.vertical_flop = true }
+    }
+}
+
+pub fn BorderUnit.update_main_flop(mut b: BorderUnit, x: u16, y: u16, den: bool) {
+    if b.csel {
+        if x == 0x7c {
+            BorderUnit.update_vertical_flop(mut b, y, den)
+            if !b.vertical_flop { b.main_flop = false }
+        } else if x == 0x1bc {
+            b.main_flop = true
+        }
+    } else {
+        if x == 0x83 {
+            BorderUnit.update_vertical_flop(mut b, y, den)
+            if !b.vertical_flop { b.main_flop = false }
+        } else if x == 0x1b3 {
+            b.main_flop = true
+        }
+    }
+}
+
+pub struct MuxUnit {
+    pub data_priority: Vec<bool>
+    pub mb_collision: u8
+    pub mb_interrupt: bool
+    pub mm_collision: u8
+    pub mm_interrupt: bool
+    pub output: u8
+    pub output_priority: u8
+}
+
+pub fn MuxUnit.new() -> MuxUnit {
+    MuxUnit { data_priority: [false, false, false, false, false, false, false, false].to_vec(), mb_collision: 0, mb_interrupt: false, mm_collision: 0, mm_interrupt: false, output: 0, output_priority: 0 }
+}
+
+pub fn MuxUnit.reset(mut m: MuxUnit) {
+    m.data_priority = [false, false, false, false, false, false, false, false].to_vec()
+    m.mb_collision = 0
+    m.mb_interrupt = false
+    m.mm_collision = 0
+    m.mm_interrupt = false
+    m.output = 0
+    m.output_priority = 0
+}
+
+pub fn MuxUnit.feed_border(mut m: MuxUnit, border_output: u8) {
+    m.output = border_output
+    m.output_priority = 0
+}
+
+pub fn MuxUnit.feed_graphics(mut m: MuxUnit, gfx: GfxOut) {
+    m.output = gfx.color
+    m.output_priority = if gfx.fg { 2 } else { 4 }
+}
+
+pub fn MuxUnit.feed_sprites(mut m: MuxUnit, sprite_output: Vec<Option<u8>>) {
+    for i in 0..8 {
+        if sprite_output[i] is .Some(pixel) {
+            let priority: u8 = if m.data_priority[i] { 3 } else { 1 }
+            if priority < m.output_priority {
+                m.output = pixel
+                m.output_priority = priority
+            }
+        }
+    }
+}
+
+pub fn MuxUnit.compute_collisions(mut m: MuxUnit, sprite_output: Vec<Option<u8>>) {
+    let fg_graphics = m.output_priority == 2
+    let mb_collision: u8 = m.mb_collision
+    let mm_collision: u8 = m.mm_collision
+    let mm_count: u64 = 0
+    for i in 0..8 {
+        if sprite_output[i] is .Some(_) {
+            if fg_graphics { mb_collision = mb_collision | ((1 << i).to_u8()) }
+            mm_collision = mm_collision | ((1 << i).to_u8())
+            mm_count = mm_count + 1
+        }
+    }
+    if mm_count != 0 {
+        m.mb_interrupt = m.mb_collision == 0 && mb_collision != 0
+        m.mb_collision = m.mb_collision | mb_collision
+        if mm_count >= 2 {
+            m.mm_interrupt = m.mm_collision == 0 && mm_collision != 0
+            m.mm_collision = m.mm_collision | mm_collision
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SpriteMode { Standard, Multicolor }
+
+pub struct SpriteSequencer {
+    pub mode: SpriteMode
+    pub color: u8
+    pub enabled: bool
+    pub expand_x: bool
+    pub expand_y: bool
+    pub multicolor: Vec<u8>
+    pub x: u16
+    pub x_screen: u16
+    pub y: u8
+    pub counter: u32
+    pub data: u32
+    pub delay_cycles: u8
+    pub display: bool
+    pub expansion_flop: bool
+    pub output: Option<u8>
+}
+
+pub fn SpriteSequencer.new() -> SpriteSequencer {
+    SpriteSequencer { mode: .Standard, color: 0, enabled: false, expand_x: false, expand_y: false, multicolor: [0u8, 0].to_vec(), x: 0, x_screen: 0, y: 0, counter: 0, data: 0, delay_cycles: 0, display: false, expansion_flop: true, output: .None }
+}
+
+pub fn SpriteSequencer.reset(mut s: SpriteSequencer) {
+    s.mode = .Standard
+    s.color = 0
+    s.enabled = false
+    s.expand_x = false
+    s.expand_y = false
+    s.multicolor = [0u8, 0].to_vec()
+    s.x = 0
+    s.x_screen = 0
+    s.y = 0
+    s.counter = 0
+    s.data = 0
+    s.delay_cycles = 0
+    s.display = false
+    s.expansion_flop = true
+    s.output = .None
+}
+
+pub fn SpriteSequencer.set_data(mut s: SpriteSequencer, byte: u64, value: u8) {
+    s.counter = 0
+    match byte {
+        0 => s.data = (s.data & 0x00ffffff) | ((value.to_u32()) << 24)
+        1 => s.data = (s.data & 0xff00ffff) | ((value.to_u32()) << 16)
+        _ => s.data = (s.data & 0xffff00ff) | ((value.to_u32()) << 8)
+    }
+}
+
+@overflow(wrap)
+pub fn SpriteSequencer.clock(mut s: SpriteSequencer, x: u16) {
+    if s.display {
+        if s.delay_cycles == 0 {
+            if x == s.x_screen && s.counter == 0 {
+                s.counter = 0xffffff00
+            }
+            if x >= s.x_screen && s.counter != 0 {
+                match s.mode {
+                    .Standard => {
+                        s.output = if (s.data & 0x80000000) != 0 { .Some(s.color) } else { .None }
+                        s.counter = s.counter << 1
+                        s.data = s.data << 1
+                        if s.expand_x { s.delay_cycles = 1 }
+                    }
+                    .Multicolor => {
+                        s.output = match s.data >> 30 {
+                            0 => .None
+                            1 => .Some(s.multicolor[0])
+                            2 => .Some(s.color)
+                            _ => .Some(s.multicolor[1])
+                        }
+                        s.counter = s.counter << 2
+                        s.data = s.data << 2
+                        s.delay_cycles = if s.expand_x { 7 } else { 1 }
+                    }
+                }
+            } else {
+                s.output = .None
+            }
+        } else {
+            s.delay_cycles = s.delay_cycles >> 1
+        }
+    }
+}
+
+pub struct RasterUnit {
+    pub display_on: bool
+    pub display_state: bool
+    pub is_bad_line: bool
+    pub rc: u8
+    pub vc: u16
+    pub vc_base: u16
+    pub vmli: u64
+    pub vm_color_line: Vec<u8>
+    pub vm_data_line: Vec<u8>
+    pub mc: Vec<u8>
+    pub mc_base: Vec<u8>
+    pub sprite_dma: Vec<bool>
+    pub sprite_ptrs: Vec<u16>
+    pub sprites_on: bool
+}
+
+pub fn RasterUnit.new() -> RasterUnit {
+    RasterUnit {
+        display_on: false, display_state: false, is_bad_line: false, rc: 0, vc: 0, vc_base: 0, vmli: 0,
+        vm_color_line: Vec.filled<u8>(40, 0), vm_data_line: Vec.filled<u8>(40, 0),
+        mc: Vec.filled<u8>(8, 0), mc_base: Vec.filled<u8>(8, 0),
+        sprite_dma: [false, false, false, false, false, false, false, false].to_vec(),
+        sprite_ptrs: Vec.filled<u16>(8, 0), sprites_on: false,
+    }
+}
+
+pub fn RasterUnit.reset(mut r: RasterUnit) {
+    r.display_on = false
+    r.display_state = false
+    r.is_bad_line = false
+    r.rc = 0
+    r.vc = 0
+    r.vc_base = 0
+    r.vmli = 0
+    r.vm_color_line = Vec.filled<u8>(40, 0)
+    r.vm_data_line = Vec.filled<u8>(40, 0)
+    r.mc = Vec.filled<u8>(8, 0)
+    r.mc_base = Vec.filled<u8>(8, 0)
+    r.sprite_dma = [false, false, false, false, false, false, false, false].to_vec()
+    r.sprite_ptrs = Vec.filled<u16>(8, 0)
+    r.sprites_on = false
+}
+
+// Raw data arrays, not Ram/Rom structs: `Ram.clone()` deep-copies the whole
+// buffer, and Board.tick builds this bus once per cycle.
+@derive(Copy)
+pub struct VicBus {
+    pub ram: [u8]
+    pub charset: [u8]
+    pub color_ram: [u8]
+    pub bank: u16
+    pub ba: Pin
+    pub irq: IrqLine
+}
+
+pub fn VicBus.read(b: VicBus, address: u16) -> u8 {
+    let full_address = b.bank | address
+    let zone = full_address >> 12
+    match zone {
+        0x01 => b.charset[(full_address - 0x1000).to_u64()]
+        0x09 => b.charset[(full_address - 0x9000).to_u64()]
+        _ => b.ram[full_address.to_u64()]
+    }
+}
+
+pub struct Vic {
+    pub spec_raster_lines: u16
+    pub spec_cycles_per_raster: u16
+    pub spec_first_x_coord: u16
+    pub border_unit: BorderUnit
+    pub gfx_seq: GfxSequencer
+    pub irq_control: IrqControl
+    pub mux_unit: MuxUnit
+    pub raster_unit: RasterUnit
+    pub sprite_units: Vec<SpriteSequencer>
+    pub char_base: u16
+    pub den: bool
+    pub frame_width: u64
+    pub raster_compare: u16
+    pub x_scroll: u8
+    pub y_scroll: u8
+    pub video_matrix: u16
+    pub cycle: u16
+    pub y: u16
+    pub frame: Vec<u8>
+}
+
+pub fn Vic.new(model: VicModel, frame_width: u64, frame_height: u64) -> Vic {
+    let (raster_lines, cycles_per_raster, first_x): (u16, u16, u16) = match model {
+        .Mos6567 => (263, 65, 0x19c)
+        .Mos6569 => (312, 63, 0x194)
+    }
+    let sprites = Vec.new<SpriteSequencer>()
+    for _ in 0..8 { sprites.push(SpriteSequencer.new()) }
+    Vic {
+        spec_raster_lines: raster_lines,
+        spec_cycles_per_raster: cycles_per_raster,
+        spec_first_x_coord: first_x,
+        border_unit: BorderUnit.new(),
+        gfx_seq: GfxSequencer.new(),
+        irq_control: IrqControl.new(),
+        mux_unit: MuxUnit.new(),
+        raster_unit: RasterUnit.new(),
+        sprite_units: sprites,
+        char_base: 0,
+        den: false,
+        frame_width,
+        raster_compare: 0,
+        x_scroll: 0,
+        y_scroll: 0,
+        video_matrix: 0,
+        cycle: 1,
+        y: 0,
+        frame: Vec.filled<u8>(frame_width * frame_height, 0),
+    }
+}
+
+pub fn Vic.frame(v: Vic) -> Vec<u8> { v.frame.clone() }
+
+pub fn Vic.reset(mut v: Vic) {
+    BorderUnit.reset(mut v.border_unit)
+    GfxSequencer.reset(mut v.gfx_seq)
+    IrqControl.reset(mut v.irq_control)
+    MuxUnit.reset(mut v.mux_unit)
+    RasterUnit.reset(mut v.raster_unit)
+    for i in 0..8 {
+        SpriteSequencer.reset(mut v.sprite_units[i])
+    }
+    v.char_base = 0x1000
+    v.den = true
+    v.frame = Vec.filled<u8>(v.frame.len(), 0)
+    v.raster_compare = 0
+    v.x_scroll = 0
+    v.y_scroll = 3
+    v.video_matrix = 0x0400
+    v.cycle = 1
+    v.y = 0x0100
+}
+
+pub fn Vic.trigger_irq(mut v: Vic, source: u64, mut irq: IrqLine) {
+    IrqControl.set_event(mut v.irq_control, source)
+    if IrqControl.is_triggered(v.irq_control) {
+        IrqLine.set_low(mut irq, 2, true)
+    }
+}
+
+pub fn Vic.update_display_on(mut v: Vic) {
+    if v.y == 0x30 && v.den {
+        v.raster_unit.display_on = true
+    }
+}
+
+pub fn Vic.update_bad_line(mut v: Vic) {
+    v.raster_unit.is_bad_line = if v.raster_unit.display_on {
+        if v.y >= 0x30 && v.y <= 0xf7 {
+            (v.y & 0x07).to_u8() == v.y_scroll
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
+priv fn Vic.set_ba(mut bus: VicBus, is_bad_line: bool) {
+    Pin.set_active(mut bus.ba, !is_bad_line)
+}
+
+priv fn Vic.p_access(mut v: Vic, n: u64, bus: VicBus) {
+    let address = v.video_matrix | 0x03f8 | (n.to_u16())
+    v.raster_unit.sprite_ptrs[n] = (VicBus.read(bus, address).to_u16()) << 6
+}
+
+priv fn Vic.s_access(mut v: Vic, n: u64, byte: u64, bus: VicBus) {
+    let address = v.raster_unit.sprite_ptrs[n] | (v.raster_unit.mc[n].to_u16())
+    let data = VicBus.read(bus, address)
+    SpriteSequencer.set_data(mut v.sprite_units[n], byte, data)
+    v.raster_unit.mc[n] = v.raster_unit.mc[n].wrapping_add(1)
+}
+
+priv fn Vic.c_access(mut v: Vic, bus: VicBus) {
+    if v.raster_unit.is_bad_line {
+        let address = v.video_matrix | v.raster_unit.vc
+        v.raster_unit.vm_data_line[v.raster_unit.vmli] = VicBus.read(bus, address)
+        v.raster_unit.vm_color_line[v.raster_unit.vmli] = bus.color_ram[v.raster_unit.vc.to_u64()] & 0x0f
+    }
+}
+
+priv fn Vic.g_access(mut v: Vic, bus: VicBus) {
+    if v.raster_unit.display_state {
+        let g_data: u8 = match v.gfx_seq.mode {
+            .Text | .McText => {
+                let address = v.char_base | ((v.raster_unit.vm_data_line[v.raster_unit.vmli].to_u16()) << 3) | (v.raster_unit.rc.to_u16())
+                VicBus.read(bus, address)
+            }
+            .EcmText => {
+                let address = v.char_base | (((v.raster_unit.vm_data_line[v.raster_unit.vmli] & 0x3f).to_u16()) << 3) | (v.raster_unit.rc.to_u16())
+                VicBus.read(bus, address)
+            }
+            .Bitmap | .McBitmap => {
+                let address = (v.char_base & 0x2000) | (v.raster_unit.vc << 3) | (v.raster_unit.rc.to_u16())
+                VicBus.read(bus, address)
+            }
+            _ => 0
+        }
+        GfxSequencer.set_data(mut v.gfx_seq, v.raster_unit.vm_data_line[v.raster_unit.vmli], v.raster_unit.vm_color_line[v.raster_unit.vmli], g_data)
+        v.raster_unit.vc = v.raster_unit.vc.wrapping_add(1)
+        v.raster_unit.vmli = v.raster_unit.vmli + 1
+    } else {
+        GfxSequencer.set_data(mut v.gfx_seq, 0, 0, VicBus.read(bus, 0x3fff))
+    }
+}
+
+priv fn Vic.output_sprites(v: Vic) -> Vec<Option<u8>> {
+    let out = Vec.new<Option<u8>>()
+    for i in 0..8 {
+        out.push(v.sprite_units[i].output)
+    }
+    out
+}
+
+priv fn Vic.draw_row(mut v: Vic, mut bus: VicBus, gfx: bool) {
+    let x_start: i32 = ((v.cycle.to_u32()) << 3).to_i32() - 12
+    let row_start: u64 = v.y.to_u64() * v.frame_width
+    let x_scroll_start: i32 = x_start + v.x_scroll.to_i32()
+    for i in 0..8 {
+        let x: i32 = x_start + i.to_i32()
+        if x >= 0 && x.to_u64() < v.frame_width && row_start + x.to_u64() < v.frame.len() {
+            if gfx {
+                BorderUnit.update_main_flop(mut v.border_unit, x.to_u16(), v.y, v.den)
+                if !BorderUnit.is_enabled(v.border_unit) {
+                    if x == x_scroll_start {
+                        GfxSequencer.load_data(mut v.gfx_seq)
+                    }
+                    GfxSequencer.clock(mut v.gfx_seq)
+                    MuxUnit.feed_graphics(mut v.mux_unit, v.gfx_seq.output)
+                } else {
+                    MuxUnit.feed_border(mut v.mux_unit, v.border_unit.border_color)
+                }
+            } else {
+                BorderUnit.update_main_flop(mut v.border_unit, x.to_u16(), v.y, v.den)
+                MuxUnit.feed_border(mut v.mux_unit, v.border_unit.border_color)
+            }
+            if v.raster_unit.sprites_on {
+                for si in 0..8 {
+                    SpriteSequencer.clock(mut v.sprite_units[si], x.to_u16())
+                }
+                let sprite_output = Vic.output_sprites(v)
+                MuxUnit.compute_collisions(mut v.mux_unit, sprite_output)
+                MuxUnit.feed_sprites(mut v.mux_unit, sprite_output)
+                if v.mux_unit.mb_interrupt {
+                    Vic.trigger_irq(mut v, 1, mut bus.irq)
+                }
+                if v.mux_unit.mm_interrupt {
+                    Vic.trigger_irq(mut v, 2, mut bus.irq)
+                }
+            }
+            v.frame[row_start + x.to_u64()] = v.mux_unit.output
+        }
+    }
+}
+
+priv fn Vic.update_sprite_dma_off(mut v: Vic) {
+    for i in 0..8 {
+        if v.sprite_units[i].expansion_flop {
+            v.raster_unit.mc_base[i] = v.raster_unit.mc_base[i].wrapping_add(1)
+            if v.raster_unit.mc_base[i] >= 63 {
+                v.raster_unit.sprite_dma[i] = false
+                v.sprite_units[i].display = false
+            }
+        }
+    }
+}
+
+priv fn Vic.update_sprite_dma_on(mut v: Vic) {
+    for n in 0..8 {
+        if v.sprite_units[n].enabled && v.sprite_units[n].y == (v.y & 0xff).to_u8() && !v.raster_unit.sprite_dma[n] {
+            v.raster_unit.sprite_dma[n] = true
+            v.raster_unit.mc_base[n] = 0
+            if v.sprite_units[n].expand_y {
+                v.sprite_units[n].expansion_flop = false
+            }
+        }
+    }
+}
+
+priv fn Vic.update_sprite_expansion_ff(mut v: Vic) {
+    for i in 0..8 {
+        if v.sprite_units[i].expand_y {
+            v.sprite_units[i].expansion_flop = !v.sprite_units[i].expansion_flop
+        }
+    }
+}
+
+priv fn Vic.update_sprite_display(mut v: Vic) {
+    for i in 0..8 {
+        if v.sprite_units[i].y == (v.y & 0xff).to_u8() {
+            v.sprite_units[i].display = v.raster_unit.sprite_dma[i]
+        }
+    }
+    v.raster_unit.sprites_on = false
+    for i in 0..8 {
+        if v.sprite_units[i].display {
+            v.raster_unit.sprites_on = true
+        }
+    }
+}
+
+priv fn Vic.map_sprite_to_screen(v: Vic, x: u16) -> u16 {
+    if v.spec_first_x_coord == 0x194 {
+        if x <= 0x193 { x + 0x64 } else { x - 0x194 }
+    } else {
+        if x <= 0x19b { x + 0x64 } else { x - 0x19c }
+    }
+}
+
+@overflow(wrap)
+pub fn Vic.clock(mut v: Vic, mut bus: VicBus) -> bool {
+    if v.cycle == 1 {
+        if v.y == v.raster_compare && v.y != 0 {
+            Vic.trigger_irq(mut v, 0, mut bus.irq)
+        }
+        Vic.update_display_on(mut v)
+        Vic.update_bad_line(mut v)
+        let sprite_dma = v.raster_unit.sprite_dma[3] || v.raster_unit.sprite_dma[4]
+        Vic.set_ba(mut bus, sprite_dma)
+        Vic.p_access(mut v, 3, bus)
+        if v.raster_unit.sprite_dma[3] {
+            Vic.s_access(mut v, 3, 0, bus)
+        }
+    } else if v.cycle == 2 {
+        if v.y == v.raster_compare && v.y == 0 {
+            Vic.trigger_irq(mut v, 0, mut bus.irq)
+        }
+        let sprite_dma = v.raster_unit.sprite_dma[3] || v.raster_unit.sprite_dma[4] || v.raster_unit.sprite_dma[5]
+        Vic.set_ba(mut bus, sprite_dma)
+        if v.raster_unit.sprite_dma[3] {
+            Vic.s_access(mut v, 3, 1, bus)
+            Vic.s_access(mut v, 3, 2, bus)
+        }
+    } else if v.cycle == 3 {
+        let sprite_dma = v.raster_unit.sprite_dma[4] || v.raster_unit.sprite_dma[5]
+        Vic.set_ba(mut bus, sprite_dma)
+        Vic.p_access(mut v, 4, bus)
+        if v.raster_unit.sprite_dma[4] { Vic.s_access(mut v, 4, 0, bus) }
+    } else if v.cycle == 4 {
+        let sprite_dma = v.raster_unit.sprite_dma[4] || v.raster_unit.sprite_dma[5] || v.raster_unit.sprite_dma[6]
+        Vic.set_ba(mut bus, sprite_dma)
+        if v.raster_unit.sprite_dma[4] {
+            Vic.s_access(mut v, 4, 1, bus)
+            Vic.s_access(mut v, 4, 2, bus)
+        }
+    } else if v.cycle == 5 {
+        let sprite_dma = v.raster_unit.sprite_dma[5] || v.raster_unit.sprite_dma[6]
+        Vic.set_ba(mut bus, sprite_dma)
+        Vic.p_access(mut v, 5, bus)
+        if v.raster_unit.sprite_dma[5] { Vic.s_access(mut v, 5, 0, bus) }
+    } else if v.cycle == 6 {
+        let sprite_dma = v.raster_unit.sprite_dma[5] || v.raster_unit.sprite_dma[6] || v.raster_unit.sprite_dma[7]
+        Vic.set_ba(mut bus, sprite_dma)
+        if v.raster_unit.sprite_dma[5] {
+            Vic.s_access(mut v, 5, 1, bus)
+            Vic.s_access(mut v, 5, 2, bus)
+        }
+    } else if v.cycle == 7 {
+        let sprite_dma = v.raster_unit.sprite_dma[6] || v.raster_unit.sprite_dma[7]
+        Vic.set_ba(mut bus, sprite_dma)
+        Vic.p_access(mut v, 6, bus)
+        if v.raster_unit.sprite_dma[6] { Vic.s_access(mut v, 6, 0, bus) }
+    } else if v.cycle == 8 {
+        let sprite_dma = v.raster_unit.sprite_dma[6] || v.raster_unit.sprite_dma[7]
+        Vic.set_ba(mut bus, sprite_dma)
+        if v.raster_unit.sprite_dma[6] {
+            Vic.s_access(mut v, 6, 1, bus)
+            Vic.s_access(mut v, 6, 2, bus)
+        }
+    } else if v.cycle == 9 {
+        let sprite_dma = v.raster_unit.sprite_dma[7]
+        Vic.set_ba(mut bus, sprite_dma)
+        Vic.p_access(mut v, 7, bus)
+        if v.raster_unit.sprite_dma[7] { Vic.s_access(mut v, 7, 0, bus) }
+    } else if v.cycle == 10 {
+        let sprite_dma = v.raster_unit.sprite_dma[7]
+        Vic.set_ba(mut bus, sprite_dma)
+        if v.raster_unit.sprite_dma[7] {
+            Vic.s_access(mut v, 7, 1, bus)
+            Vic.s_access(mut v, 7, 2, bus)
+        }
+    } else if v.cycle == 11 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.set_ba(mut bus, false)
+    } else if v.cycle == 12 || v.cycle == 13 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.set_ba(mut bus, v.raster_unit.is_bad_line)
+    } else if v.cycle == 14 {
+        Vic.draw_row(mut v, mut bus, false)
+        v.raster_unit.vc = v.raster_unit.vc_base
+        v.raster_unit.vmli = 0
+        if v.raster_unit.is_bad_line {
+            v.raster_unit.rc = 0
+        }
+        Vic.set_ba(mut bus, v.raster_unit.is_bad_line)
+    } else if v.cycle == 15 {
+        Vic.draw_row(mut v, mut bus, false)
+        for i in 0..8 {
+            if v.sprite_units[i].expansion_flop {
+                v.raster_unit.mc_base[i] = v.raster_unit.mc_base[i].wrapping_add(2)
+            }
+        }
+        Vic.set_ba(mut bus, v.raster_unit.is_bad_line)
+        Vic.c_access(mut v, bus)
+    } else if v.cycle == 16 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.update_sprite_dma_off(mut v)
+        Vic.set_ba(mut bus, v.raster_unit.is_bad_line)
+        Vic.g_access(mut v, bus)
+        Vic.c_access(mut v, bus)
+    } else if v.cycle == 17 || v.cycle == 55 || v.cycle == 56 {
+        Vic.draw_row(mut v, mut bus, true)
+        if v.cycle == 17 {
+            Vic.set_ba(mut bus, v.raster_unit.is_bad_line)
+            Vic.g_access(mut v, bus)
+            Vic.c_access(mut v, bus)
+        }
+        if v.cycle == 55 {
+            Vic.update_sprite_dma_on(mut v)
+            Vic.update_sprite_expansion_ff(mut v)
+            Vic.set_ba(mut bus, v.raster_unit.sprite_dma[0])
+            Vic.g_access(mut v, bus)
+        }
+        if v.cycle == 56 {
+            Vic.update_sprite_dma_on(mut v)
+            Vic.set_ba(mut bus, v.raster_unit.sprite_dma[0])
+        }
+    } else if v.cycle >= 18 && v.cycle <= 54 {
+        Vic.draw_row(mut v, mut bus, true)
+        Vic.set_ba(mut bus, v.raster_unit.is_bad_line)
+        Vic.g_access(mut v, bus)
+        Vic.c_access(mut v, bus)
+    } else if v.cycle == 57 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.set_ba(mut bus, v.raster_unit.sprite_dma[0] || v.raster_unit.sprite_dma[1])
+    } else if v.cycle == 58 {
+        Vic.draw_row(mut v, mut bus, false)
+        if v.raster_unit.rc == 7 {
+            v.raster_unit.vc_base = v.raster_unit.vc
+            if !v.raster_unit.is_bad_line {
+                v.raster_unit.display_state = false
+            }
+        }
+        if v.raster_unit.is_bad_line {
+            v.raster_unit.display_state = true
+        }
+        if v.raster_unit.display_state {
+            v.raster_unit.rc = v.raster_unit.rc.wrapping_add(1)
+        }
+        for i in 0..8 {
+            v.raster_unit.mc[i] = v.raster_unit.mc_base[i]
+        }
+        Vic.update_sprite_display(mut v)
+        Vic.set_ba(mut bus, v.raster_unit.sprite_dma[0] || v.raster_unit.sprite_dma[1])
+        Vic.p_access(mut v, 0, bus)
+        if v.raster_unit.sprite_dma[0] { Vic.s_access(mut v, 0, 0, bus) }
+    } else if v.cycle == 59 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.set_ba(mut bus, v.raster_unit.sprite_dma[0] || v.raster_unit.sprite_dma[1] || v.raster_unit.sprite_dma[2])
+        if v.raster_unit.sprite_dma[0] {
+            Vic.s_access(mut v, 0, 1, bus)
+            Vic.s_access(mut v, 0, 2, bus)
+        }
+    } else if v.cycle == 60 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.set_ba(mut bus, v.raster_unit.sprite_dma[1] || v.raster_unit.sprite_dma[2])
+        Vic.p_access(mut v, 1, bus)
+        if v.raster_unit.sprite_dma[1] { Vic.s_access(mut v, 1, 0, bus) }
+    } else if v.cycle == 61 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.set_ba(mut bus, v.raster_unit.sprite_dma[1] || v.raster_unit.sprite_dma[2] || v.raster_unit.sprite_dma[3])
+        if v.raster_unit.sprite_dma[1] {
+            Vic.s_access(mut v, 1, 1, bus)
+            Vic.s_access(mut v, 1, 2, bus)
+        }
+    } else if v.cycle == 62 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.set_ba(mut bus, v.raster_unit.sprite_dma[2] || v.raster_unit.sprite_dma[3])
+        Vic.p_access(mut v, 2, bus)
+        if v.raster_unit.sprite_dma[2] { Vic.s_access(mut v, 2, 0, bus) }
+    } else if v.cycle == 63 {
+        Vic.draw_row(mut v, mut bus, false)
+        Vic.set_ba(mut bus, v.raster_unit.sprite_dma[2] || v.raster_unit.sprite_dma[3] || v.raster_unit.sprite_dma[4])
+        if v.raster_unit.sprite_dma[2] {
+            Vic.s_access(mut v, 2, 1, bus)
+            Vic.s_access(mut v, 2, 2, bus)
+        }
+        BorderUnit.update_vertical_flop(mut v.border_unit, v.y, v.den)
+    }
+    if v.raster_unit.is_bad_line {
+        v.raster_unit.display_state = true
+    }
+    v.cycle = v.cycle + 1
+    if v.cycle > v.spec_cycles_per_raster {
+        v.cycle = 1
+        v.y = v.y.wrapping_add(1)
+        if v.y >= v.spec_raster_lines {
+            v.y = 0
+            v.raster_unit.display_on = false
+            v.raster_unit.vc_base = 0
+            return true
+        }
+    }
+    false
+}
+
+pub fn Vic.read(mut v: Vic, reg: u8) -> u8 {
+    let value = Vic.peek(v, reg)
+    if reg == 0x1e {
+        v.mux_unit.mm_collision = 0
+    }
+    if reg == 0x1f {
+        v.mux_unit.mb_collision = 0
+    }
+    value
+}
+
+pub fn Vic.peek(v: Vic, reg: u8) -> u8 {
+    match reg {
+        0x00 | 0x02 | 0x04 | 0x06 | 0x08 | 0x0a | 0x0c | 0x0e => (v.sprite_units[reg.to_u64() >> 1].x & 0x00ff).to_u8()
+        0x01 | 0x03 | 0x05 | 0x07 | 0x09 | 0x0b | 0x0d | 0x0f => v.sprite_units[((reg - 1) >> 1).to_u64()].y
+        0x10 => {
+            let result: u8 = 0
+            for i in 0..8 {
+                if (v.sprite_units[i].x & 0x100) != 0 { result = result | ((1 << i).to_u8()) }
+            }
+            result
+        }
+        0x11 => {
+            let result: u8 = 0
+            if (v.y & 0x100) != 0 { result = result | 0x80 }
+            if (GfxMode.value(v.gfx_seq.mode) & 0x04) != 0 { result = result | 0x40 }
+            if (GfxMode.value(v.gfx_seq.mode) & 0x02) != 0 { result = result | 0x20 }
+            if v.den { result = result | 0x10 }
+            if v.border_unit.rsel { result = result | 0x08 }
+            result | (v.y_scroll & 0x07)
+        }
+        0x12 => (v.y & 0x00ff).to_u8()
+        0x13 => 0
+        0x14 => 0
+        0x15 => {
+            let result: u8 = 0
+            for i in 0..8 {
+                if v.sprite_units[i].enabled { result = result | ((1 << i).to_u8()) }
+            }
+            result
+        }
+        0x16 => {
+            let result: u8 = 0xc0
+            if (GfxMode.value(v.gfx_seq.mode) & 0x01) != 0 { result = result | 0x10 }
+            if v.border_unit.csel { result = result | 0x08 }
+            result | (v.x_scroll & 0x07) | 0x20
+        }
+        0x17 => {
+            let result: u8 = 0
+            for i in 0..8 {
+                if v.sprite_units[i].expand_y { result = result | ((1 << i).to_u8()) }
+            }
+            result
+        }
+        0x18 => {
+            let vm = (((v.video_matrix & 0x3c00) >> 10).to_u8()) << 4
+            let cb = (((v.char_base & 0x3800) >> 11).to_u8()) << 1
+            vm | cb | 0x01
+        }
+        0x19 => IrqControl.get_data(v.irq_control) | 0x70
+        0x1a => IrqControl.get_mask(v.irq_control) | 0xf0
+        0x1b => {
+            let result: u8 = 0
+            for i in 0..8 {
+                if v.mux_unit.data_priority[i] { result = result | ((1 << i).to_u8()) }
+            }
+            result
+        }
+        0x1c => {
+            let result: u8 = 0
+            for i in 0..8 {
+                if v.sprite_units[i].mode is .Multicolor { result = result | ((1 << i).to_u8()) }
+            }
+            result
+        }
+        0x1d => {
+            let result: u8 = 0
+            for i in 0..8 {
+                if v.sprite_units[i].expand_x { result = result | ((1 << i).to_u8()) }
+            }
+            result
+        }
+        0x1e => v.mux_unit.mm_collision
+        0x1f => v.mux_unit.mb_collision
+        0x20 => v.border_unit.border_color | 0xf0
+        0x21 | 0x22 | 0x23 | 0x24 => v.gfx_seq.bg_color[(reg - 0x21).to_u64()] | 0xf0
+        0x25 | 0x26 => v.sprite_units[0].multicolor[(reg - 0x25).to_u64()] | 0xf0
+        0x27 | 0x28 | 0x29 | 0x2a | 0x2b | 0x2c | 0x2d | 0x2e => v.sprite_units[(reg - 0x27).to_u64()].color | 0xf0
+        _ => 0xff
+    }
+}
+
+pub fn Vic.write(mut v: Vic, reg: u8, value: u8, mut irq: IrqLine) {
+    match reg {
+        0x00 | 0x02 | 0x04 | 0x06 | 0x08 | 0x0a | 0x0c | 0x0e => {
+            let n = reg.to_u64() >> 1
+            v.sprite_units[n].x = (v.sprite_units[n].x & 0xff00) | (value.to_u16())
+            v.sprite_units[n].x_screen = Vic.map_sprite_to_screen(v, v.sprite_units[n].x)
+        }
+        0x01 | 0x03 | 0x05 | 0x07 | 0x09 | 0x0b | 0x0d | 0x0f => {
+            v.sprite_units[((reg - 1) >> 1).to_u64()].y = value
+        }
+        0x10 => {
+            for i in 0..8 {
+                if (value & ((1 << i).to_u8())) != 0 {
+                    v.sprite_units[i].x = v.sprite_units[i].x | 0x100
+                } else {
+                    v.sprite_units[i].x = v.sprite_units[i].x & 0xff
+                }
+                v.sprite_units[i].x_screen = Vic.map_sprite_to_screen(v, v.sprite_units[i].x)
+            }
+        }
+        0x11 => {
+            if (value & 0x80) != 0 { v.raster_compare = v.raster_compare | 0x100 } else { v.raster_compare = v.raster_compare & 0xff }
+            let mode = GfxMode.value(v.gfx_seq.mode)
+            if (value & 0x40) != 0 { mode = mode | 0x04 } else { mode = mode & 0xfb }
+            if (value & 0x20) != 0 { mode = mode | 0x02 } else { mode = mode & 0xfd }
+            v.gfx_seq.mode = GfxMode.from_value(mode)
+            v.den = (value & 0x10) != 0
+            v.border_unit.rsel = (value & 0x08) != 0
+            v.y_scroll = value & 0x07
+            Vic.update_display_on(mut v)
+            Vic.update_bad_line(mut v)
+            if v.y == v.raster_compare {
+                Vic.trigger_irq(mut v, 0, mut irq)
+            }
+        }
+        0x12 => {
+            let new_value = (v.raster_compare & 0xff00) | (value.to_u16())
+            if v.raster_compare != new_value && v.y == new_value {
+                Vic.trigger_irq(mut v, 0, mut irq)
+            }
+            v.raster_compare = new_value
+        }
+        0x13 => ()
+        0x14 => ()
+        0x15 => {
+            for i in 0..8 {
+                v.sprite_units[i].enabled = (value & ((1 << i).to_u8())) != 0
+            }
+        }
+        0x16 => {
+            let mode = GfxMode.value(v.gfx_seq.mode)
+            if (value & 0x10) != 0 { mode = mode | 0x01 } else { mode = mode & 0xfe }
+            v.gfx_seq.mode = GfxMode.from_value(mode)
+            v.border_unit.csel = (value & 0x08) != 0
+            v.x_scroll = value & 0x07
+        }
+        0x17 => {
+            for i in 0..8 {
+                v.sprite_units[i].expand_y = (value & ((1 << i).to_u8())) != 0
+                v.sprite_units[i].expansion_flop = !v.sprite_units[i].expand_y
+            }
+        }
+        0x18 => {
+            v.video_matrix = (((value & 0xf0) >> 4).to_u16()) << 10
+            v.char_base = (((value & 0x0f) >> 1).to_u16()) << 11
+        }
+        0x19 => {
+            IrqControl.clear_events(mut v.irq_control, value & 0x0f)
+            IrqLine.set_low(mut irq, 2, false)
+        }
+        0x1a => {
+            IrqControl.set_mask(mut v.irq_control, value & 0x0f)
+            IrqLine.set_low(mut irq, 2, IrqControl.is_triggered(v.irq_control))
+        }
+        0x1b => {
+            for i in 0..8 {
+                v.mux_unit.data_priority[i] = (value & ((1 << i).to_u8())) != 0
+            }
+        }
+        0x1c => {
+            for i in 0..8 {
+                v.sprite_units[i].mode = if (value & ((1 << i).to_u8())) != 0 { .Multicolor } else { .Standard }
+            }
+        }
+        0x1d => {
+            for i in 0..8 {
+                v.sprite_units[i].expand_x = (value & ((1 << i).to_u8())) != 0
+            }
+        }
+        0x1e => ()
+        0x1f => ()
+        0x20 => v.border_unit.border_color = value & 0x0f
+        0x21 | 0x22 | 0x23 | 0x24 => v.gfx_seq.bg_color[(reg - 0x21).to_u64()] = value & 0x0f
+        0x25 | 0x26 => {
+            for i in 0..8 {
+                v.sprite_units[i].multicolor[(reg - 0x25).to_u64()] = value & 0x0f
+            }
+        }
+        0x27 | 0x28 | 0x29 | 0x2a | 0x2b | 0x2c | 0x2d | 0x2e => v.sprite_units[(reg - 0x27).to_u64()].color = value & 0x0f
+        _ => ()
+    }
+}

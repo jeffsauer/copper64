@@ -1,0 +1,156 @@
+namespace copper64
+
+// Port of crates/engine/src/c64.rs + media.rs (Autostart/AutostartMethod).
+
+pub enum EngineMedia {
+    Program { data: Vec<u8>, offset: u16 }
+    Binary { data: Vec<u8>, offset: u16 }
+    Cartridge { cart: Cartridge }
+    Tape { tape: TapTape }
+}
+
+@derive(Copy, Eq)
+pub enum AutostartMode { Run }
+
+pub struct Autostart {
+    pub mode: AutostartMode
+    pub media: EngineMedia
+}
+
+pub fn Autostart.new(mode: AutostartMode, media: EngineMedia) -> Autostart {
+    Autostart { mode, media: media.clone() }
+}
+
+pub fn Autostart.execute(mut a: Autostart, mut c64: C64) {
+    C64.mount(mut c64, a.media)
+    Keyboard.enqueue(mut c64.board.keyboard, "RUN\n")
+}
+
+pub enum AutostartMethod {
+    Boot { media: EngineMedia }
+    Jump { media: EngineMedia }
+    Run { autostart: Autostart }
+}
+
+pub fn AutostartMethod.execute(mut m: AutostartMethod, mut c64: C64) {
+    match m.clone() {
+        .Boot { media } => { C64.mount(mut c64, media); C64.reset(mut c64, false) }
+        .Jump { media } => C64.mount(mut c64, media)
+        .Run { autostart } => { c64.autostart = .Some(autostart); C64.reset(mut c64, false) }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum StopReason { Frame, Breakpoint }
+
+pub struct C64 {
+    pub config: Config
+    pub cpu: BoardCpu
+    pub board: Board
+    pub autostart: Option<Autostart>
+    pub frame_count: u32
+    pub last_pc: u16
+    pub next_key_event: u64
+    pub stopwatch_start: u64
+}
+
+pub fn C64.new(config: Config) -> C64 {
+    C64 { config: config.clone(), cpu: BoardCpu.new(), board: Board.new(config), autostart: .None, frame_count: 0, last_pc: 0, next_key_event: 0, stopwatch_start: 0 }
+}
+
+pub fn C64.reset(mut c: C64, hard: bool) {
+    BoardCpu.reset(mut c.cpu)
+    Board.reset(mut c.board, hard)
+    c.frame_count = 0
+    c.last_pc = 0
+    c.next_key_event = 0
+    c.stopwatch_start = 0
+}
+
+pub fn C64.read(mut c: C64, address: u16) -> u8 { Board.read(mut c.board, address) }
+pub fn C64.peek(c: C64, address: u16) -> u8 { Board.peek(c.board, address) }
+pub fn C64.write(mut c: C64, address: u16, value: u8) { Board.write(mut c.board, address, value) }
+pub fn C64.load(mut c: C64, data: [u8], offset: u16) { Board.load(mut c.board, data, offset) }
+pub fn C64.cycles(c: C64) -> u64 { c.board.cycles }
+pub fn C64.frame(c: C64) -> Vec<u8> { Vic.frame(c.board.vic) }
+pub fn C64.samples(c: C64) -> Vec<i16> { Sid.samples(c.board.sid) }
+pub fn C64.is_cpu_jam(c: C64) -> bool { c.last_pc == BoardCpu.get_pc(c.cpu) }
+pub fn C64.stopwatch(c: C64) -> u64 { c.board.cycles.wrapping_sub(c.stopwatch_start) }
+pub fn C64.reset_stopwatch(mut c: C64) { c.stopwatch_start = c.board.cycles }
+
+pub fn C64.mount(mut c: C64, media: EngineMedia) {
+    match media {
+        .Program { data, offset } => C64.load(mut c, data, offset)
+        .Binary { data, offset } => {
+            C64.write(mut c, 0x0001, 0)
+            C64.load(mut c, data, offset)
+            BoardCpu.set_pc(mut c.cpu, offset)
+        }
+        .Cartridge { cart } => Board.attach_cartridge(mut c.board, cart)
+        .Tape { tape } => Board.attach_tape(mut c.board, tape)
+    }
+}
+
+pub fn C64.attach_cartridge(mut c: C64, cart: Cartridge) { Board.attach_cartridge(mut c.board, cart) }
+pub fn C64.attach_tape(mut c: C64, tape: TapTape) { Board.attach_tape(mut c.board, tape) }
+pub fn C64.detach_cartridge(mut c: C64) { Board.detach_cartridge(mut c.board); C64.reset(mut c, false) }
+pub fn C64.detach_tape(mut c: C64) { Board.detach_tape(mut c.board) }
+pub fn C64.is_tape_playing(c: C64) -> bool { Board.is_tape_playing(c.board) }
+pub fn C64.play_tape(mut c: C64) { Board.play_tape(mut c.board) }
+pub fn C64.stop_tape(mut c: C64) { Board.stop_tape(mut c.board) }
+
+pub fn C64.run_frame(mut c: C64) -> StopReason fails { std.Malformed } { C64.run_frame_until(mut c, .None)? }
+
+pub fn C64.run_frame_until(mut c: C64, stop_pc: Option<u16>) -> StopReason fails { std.Malformed } {
+    Board.begin_run(mut c.board)
+    C64.type_queued_key(mut c)
+    while !c.board.vsync {
+        C64.step_internal(mut c)?
+        // Drain per instruction, not just at frame start: with a 16 ms
+        // GUI tick, frame-start-only drains cost 4 frames per character.
+        C64.type_queued_key(mut c)
+        if stop_pc is .Some(pc) && BoardCpu.get_pc(c.cpu) == pc {
+            break
+        }
+    }
+    if C64.end_frame(mut c) { .Frame } else { .Breakpoint }
+}
+
+pub fn C64.step(mut c: C64) fails { std.Malformed } {
+    Board.begin_run(mut c.board)
+    C64.type_queued_key(mut c)
+    C64.step_internal(mut c)?
+    let _ = C64.end_frame(mut c)
+}
+
+pub fn C64.clock(mut c: C64) fails { std.Malformed } {
+    BoardCpu.clock(mut c.cpu, mut c.board)?
+    Board.tick(mut c.board)
+}
+
+pub fn C64.end_frame(mut c: C64) -> bool {
+    if c.board.vsync {
+        Board.process_vsync(mut c.board)
+        c.frame_count = c.frame_count.wrapping_add(1)
+    }
+    c.board.vsync
+}
+
+priv fn C64.type_queued_key(mut c: C64) {
+    if Keyboard.has_events(c.board.keyboard) && c.board.cycles >= c.next_key_event {
+        Keyboard.drain_event(mut c.board.keyboard)
+        c.next_key_event = c.board.cycles.wrapping_add(20000)
+    }
+}
+
+priv fn C64.step_internal(mut c: C64) fails { std.Malformed } {
+    c.last_pc = BoardCpu.get_pc(c.cpu)
+    loop {
+        C64.clock(mut c)?
+        if BoardCpu.is_opcode_fetched(c.cpu) { break }
+    }
+    if c.autostart.clone() is .Some(a) && BoardCpu.get_pc(c.cpu) == 0xa65c {
+        c.autostart = .None
+        Autostart.execute(mut a, mut c)
+    }
+}

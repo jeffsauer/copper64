@@ -1,0 +1,858 @@
+namespace copper64
+
+// Port of crates/engine/src/chip/cpu/cpu.rs.
+// The Rust `Bus` trait is a concrete FlatBus here (64 KiB RAM + irq/nmi/rdy
+// lines); see NOTES.md. Trace logging is dropped.
+
+// ---- flags (bit positions as in Rust Flag enum) ----
+priv const FLAG_CARRY: u8 = 1
+priv const FLAG_ZERO: u8 = 1 << 1
+priv const FLAG_INT_DISABLE: u8 = 1 << 2
+priv const FLAG_DECIMAL: u8 = 1 << 3
+priv const FLAG_BREAK: u8 = 1 << 4
+priv const FLAG_RESERVED: u8 = 1 << 5
+priv const FLAG_OVERFLOW: u8 = 1 << 6
+priv const FLAG_NEGATIVE: u8 = 1 << 7
+
+@derive(Copy, Eq)
+pub enum Register { A, X, Y, SP, PCL, PCH, P }
+
+@derive(Copy)
+pub struct Registers {
+    pub a: u8
+    pub x: u8
+    pub y: u8
+    pub sp: u8
+    pub pc: u16
+    pub p: u8
+}
+
+pub fn Registers.new() -> Registers {
+    Registers { a: 0, x: 0, y: 0, sp: 0, pc: 0, p: 0 }
+}
+
+pub fn Registers.reset(mut r: Registers) {
+    r.a = 0
+    r.x = 0
+    r.y = 0
+    r.sp = 0
+    r.pc = 0
+    r.p = 0
+}
+
+pub struct FlatBus {
+    pub ram: Ram
+    pub irq_line: bool
+    pub nmi_line: bool
+    pub rdy_line: bool
+}
+
+pub fn FlatBus.new() -> FlatBus {
+    FlatBus { ram: Ram.new(0x10000), irq_line: false, nmi_line: false, rdy_line: true }
+}
+
+pub fn FlatBus.read(b: FlatBus, address: u16) -> u8 {
+    Ram.read(b.ram, address)
+}
+
+pub fn FlatBus.write(mut b: FlatBus, address: u16, value: u8) {
+    Ram.write(mut b.ram, address, value)
+}
+
+pub fn FlatBus.rdy(b: FlatBus) -> bool { b.rdy_line }
+
+pub fn FlatBus.irq(b: FlatBus) -> bool { b.irq_line }
+
+pub fn FlatBus.nmi(b: FlatBus) -> bool { b.nmi_line }
+
+pub fn FlatBus.ack_nmi(mut b: FlatBus) {
+    b.nmi_line = false
+}
+
+pub struct Cpu6510 {
+    pub regs: Registers
+    pub opcode: u8
+    pub uops: Vec<MicroOpPair>
+    pub cycle: u8
+    pub address_lo: u8
+    pub address_hi: u8
+    pub data: u8
+    pub page_cross: bool
+    pub last_nmi: bool
+}
+
+pub fn Cpu6510.new() -> Cpu6510 {
+    Cpu6510 {
+        regs: Registers.new(),
+        opcode: 0,
+        uops: load_program(.Start),
+        cycle: 0,
+        address_lo: 0,
+        address_hi: 0,
+        data: 0,
+        page_cross: false,
+        last_nmi: false,
+    }
+}
+
+pub fn Cpu6510.reset(mut cpu: Cpu6510) {
+    Registers.reset(mut cpu.regs)
+    cpu.address_hi = 0
+    cpu.address_lo = 0
+    cpu.data = 0
+    cpu.page_cross = false
+    cpu.last_nmi = false
+    cpu.opcode = 0
+    cpu.uops = load_program(.Reset)
+    cpu.cycle = 0
+}
+
+@overflow(wrap)
+pub fn Cpu6510.clock(mut cpu: Cpu6510, mut bus: FlatBus) fails { std.Malformed } {
+    if !FlatBus.rdy(bus) {
+        return
+    }
+    let pair = cpu.uops[cpu.cycle.to_u64()]
+    Cpu6510.execute(mut cpu, mut bus, pair.first)?
+    if pair.second is .Some(op2) {
+        Cpu6510.execute(mut cpu, mut bus, op2)?
+    }
+    cpu.cycle = cpu.cycle + 1
+}
+
+pub fn Cpu6510.is_opcode_fetched(cpu: Cpu6510) -> bool {
+    cpu.cycle == 1
+}
+
+priv fn make_address(hi: u8, lo: u8) -> u16 {
+    (hi.to_u16() << 8) | (lo.to_u16())
+}
+
+priv fn hi_byte(data: u16) -> u8 { (data >> 8).to_u8() }
+
+priv fn lo_byte(data: u16) -> u8 { data.to_u8() }
+
+priv fn Cpu6510.execute(mut cpu: Cpu6510, mut bus: FlatBus, op: MicroOp) fails { std.Malformed } {
+    match op {
+        .FetchOpcode => Cpu6510.load_next_program(mut cpu, mut bus)?
+        .FetchOpcodeDiscard => {
+            let _ = FlatBus.read(bus, cpu.regs.pc)
+        }
+        .FetchOperand => {
+            cpu.data = FlatBus.read(bus, cpu.regs.pc)
+            cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+        }
+        .FetchAdl => {
+            cpu.address_hi = 0
+            cpu.address_lo = FlatBus.read(bus, cpu.regs.pc)
+            cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+        }
+        .FetchAdh => {
+            cpu.address_hi = FlatBus.read(bus, cpu.regs.pc)
+            cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+        }
+        .IncrementAdlX => {
+            cpu.page_cross = (cpu.address_lo.to_u16() + cpu.regs.x.to_u16()) > 0xff
+            cpu.address_lo = cpu.address_lo.wrapping_add(cpu.regs.x)
+        }
+        .IncrementAdlY => {
+            cpu.page_cross = (cpu.address_lo.to_u16() + cpu.regs.y.to_u16()) > 0xff
+            cpu.address_lo = cpu.address_lo.wrapping_add(cpu.regs.y)
+        }
+        .IndirectFetchAdl => {
+            let address = make_address(cpu.address_hi, cpu.address_lo)
+            cpu.data = FlatBus.read(bus, address)
+            cpu.address_lo = cpu.address_lo.wrapping_add(1)
+        }
+        .IndirectFetchAdh => {
+            let address = make_address(cpu.address_hi, cpu.address_lo)
+            cpu.address_lo = cpu.data
+            cpu.address_hi = FlatBus.read(bus, address)
+        }
+        .ReadData => {
+            let address = make_address(cpu.address_hi, cpu.address_lo)
+            cpu.data = FlatBus.read(bus, address)
+        }
+        .ReadDataOrFixAdh => {
+            if cpu.page_cross {
+                cpu.address_hi = cpu.address_hi.wrapping_add(1)
+            } else {
+                let address = make_address(cpu.address_hi, cpu.address_lo)
+                cpu.data = FlatBus.read(bus, address)
+                cpu.cycle = cpu.cycle + 1
+            }
+        }
+        .WriteData => {
+            let address = make_address(cpu.address_hi, cpu.address_lo)
+            FlatBus.write(mut bus, address, cpu.data)
+        }
+        .OpLDA => Cpu6510.lda(mut cpu)
+        .OpLDX => Cpu6510.ldx(mut cpu)
+        .OpLDY => Cpu6510.ldy(mut cpu)
+        .OpSTA => cpu.data = cpu.regs.a
+        .OpSTX => cpu.data = cpu.regs.x
+        .OpSTY => cpu.data = cpu.regs.y
+        .OpTAX => Cpu6510.tax(mut cpu)
+        .OpTXA => Cpu6510.txa(mut cpu)
+        .OpTAY => Cpu6510.tay(mut cpu)
+        .OpTYA => Cpu6510.tya(mut cpu)
+        .OpTSX => Cpu6510.tsx(mut cpu)
+        .OpTXS => cpu.regs.sp = cpu.regs.x
+        .OpPLA => Cpu6510.pla(mut cpu, mut bus)
+        .OpPLP => Cpu6510.plp(mut cpu, mut bus)
+        .OpPHA => Cpu6510.pha(mut cpu, mut bus)
+        .OpPHP => Cpu6510.php(mut cpu, mut bus)
+        .OpAND => Cpu6510.and(mut cpu)
+        .OpEOR => Cpu6510.eor(mut cpu)
+        .OpORA => Cpu6510.ora(mut cpu)
+        .OpADC => Cpu6510.adc(mut cpu)
+        .OpSBC => Cpu6510.sbc(mut cpu)
+        .OpBIT => Cpu6510.bit(mut cpu)
+        .OpCMP => Cpu6510.cmp(mut cpu)
+        .OpCPX => Cpu6510.cpx(mut cpu)
+        .OpCPY => Cpu6510.cpy(mut cpu)
+        .OpDEC => Cpu6510.dec(mut cpu)
+        .OpDEX => Cpu6510.dex(mut cpu)
+        .OpDEY => Cpu6510.dey(mut cpu)
+        .OpINC => Cpu6510.inc(mut cpu)
+        .OpINX => Cpu6510.inx(mut cpu)
+        .OpINY => Cpu6510.iny(mut cpu)
+        .OpASL => Cpu6510.asl(mut cpu)
+        .OpASLImplied => Cpu6510.asl_implied(mut cpu)
+        .OpLSR => Cpu6510.lsr(mut cpu)
+        .OpLSRImplied => Cpu6510.lsr_implied(mut cpu)
+        .OpROL => Cpu6510.rol(mut cpu)
+        .OpROLImplied => Cpu6510.rol_implied(mut cpu)
+        .OpROR => Cpu6510.ror(mut cpu)
+        .OpRORImplied => Cpu6510.ror_implied(mut cpu)
+        .OpJMP => cpu.regs.pc = make_address(cpu.address_hi, cpu.address_lo)
+        .OpJSR => Cpu6510.jsr(mut cpu, mut bus)
+        .OpRTS => Cpu6510.rts(mut cpu, mut bus)
+        .OpBRK => Cpu6510.brk(mut cpu, mut bus)
+        .OpRTI => Cpu6510.rti(mut cpu, mut bus)
+        .OpBCC => Cpu6510.branch(mut cpu, mut bus, FLAG_CARRY, false)?
+        .OpBCS => Cpu6510.branch(mut cpu, mut bus, FLAG_CARRY, true)?
+        .OpBEQ => Cpu6510.branch(mut cpu, mut bus, FLAG_ZERO, true)?
+        .OpBNE => Cpu6510.branch(mut cpu, mut bus, FLAG_ZERO, false)?
+        .OpBMI => Cpu6510.branch(mut cpu, mut bus, FLAG_NEGATIVE, true)?
+        .OpBPL => Cpu6510.branch(mut cpu, mut bus, FLAG_NEGATIVE, false)?
+        .OpBVC => Cpu6510.branch(mut cpu, mut bus, FLAG_OVERFLOW, false)?
+        .OpBVS => Cpu6510.branch(mut cpu, mut bus, FLAG_OVERFLOW, true)?
+        .OpCLC => Cpu6510.clear_flag(mut cpu, FLAG_CARRY)
+        .OpCLD => Cpu6510.clear_flag(mut cpu, FLAG_DECIMAL)
+        .OpCLI => Cpu6510.clear_flag(mut cpu, FLAG_INT_DISABLE)
+        .OpCLV => Cpu6510.clear_flag(mut cpu, FLAG_OVERFLOW)
+        .OpSEC => Cpu6510.set_flag(mut cpu, FLAG_CARRY)
+        .OpSED => Cpu6510.set_flag(mut cpu, FLAG_DECIMAL)
+        .OpSEI => Cpu6510.set_flag(mut cpu, FLAG_INT_DISABLE)
+        .OpNOP => ()
+        .OpANE => Cpu6510.ane(mut cpu)
+        .OpANX => Cpu6510.anx(mut cpu)
+        .OpALR => Cpu6510.alr(mut cpu)
+        .OpAXS => Cpu6510.axs(mut cpu)
+        .OpLAX => Cpu6510.lax(mut cpu)
+        .OpLSE => Cpu6510.lse(mut cpu)
+        .OpIRQ => Cpu6510.irq(mut cpu, mut bus)
+        .OpNMI => Cpu6510.nmi(mut cpu, mut bus)
+        .OpRST => Cpu6510.rst(mut cpu, mut bus)
+    }
+}
+
+priv fn Cpu6510.load_next_program(mut cpu: Cpu6510, mut bus: FlatBus) fails { std.Malformed } {
+    if FlatBus.nmi(bus) {
+        cpu.uops = load_program(.Nmi)
+    } else if FlatBus.irq(bus) && !Cpu6510.test_flag(cpu, FLAG_INT_DISABLE) {
+        cpu.uops = load_program(.Irq)
+    } else {
+        Cpu6510.fetch_opcode(mut cpu, mut bus)?
+    }
+    cpu.cycle = 0
+}
+
+priv fn Cpu6510.fetch_opcode(mut cpu: Cpu6510, mut bus: FlatBus) fails { std.Malformed } {
+    cpu.opcode = FlatBus.read(bus, cpu.regs.pc)
+    cpu.uops = decode_opcode(cpu.opcode)?
+    cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+}
+
+priv fn Cpu6510.clear_flag(mut cpu: Cpu6510, flag: u8) {
+    cpu.regs.p = cpu.regs.p & (0xff ^ flag)
+}
+
+priv fn Cpu6510.set_flag(mut cpu: Cpu6510, flag: u8) {
+    cpu.regs.p = cpu.regs.p | flag
+}
+
+priv fn Cpu6510.test_flag(cpu: Cpu6510, flag: u8) -> bool {
+    (cpu.regs.p & flag) != 0
+}
+
+priv fn Cpu6510.update_flag(mut cpu: Cpu6510, flag: u8, value: bool) {
+    if value {
+        cpu.regs.p = cpu.regs.p | flag
+    } else {
+        cpu.regs.p = cpu.regs.p & (0xff ^ flag)
+    }
+}
+
+priv fn Cpu6510.set_nz(mut cpu: Cpu6510, value: u8) {
+    Cpu6510.update_flag(mut cpu, FLAG_NEGATIVE, (value & 0x80) != 0)
+    Cpu6510.update_flag(mut cpu, FLAG_ZERO, value == 0)
+}
+
+priv fn Cpu6510.write_stack(mut cpu: Cpu6510, mut bus: FlatBus, value: u8) {
+    let address = make_address(0x01, cpu.regs.sp)
+    FlatBus.write(mut bus, address, value)
+    cpu.regs.sp = cpu.regs.sp.wrapping_add(0xff)
+}
+
+priv fn Cpu6510.lda(mut cpu: Cpu6510) {
+    let data = cpu.data
+    cpu.regs.a = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.ldx(mut cpu: Cpu6510) {
+    let data = cpu.data
+    cpu.regs.x = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.ldy(mut cpu: Cpu6510) {
+    let data = cpu.data
+    cpu.regs.y = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.tax(mut cpu: Cpu6510) {
+    let data = cpu.regs.a
+    cpu.regs.x = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.txa(mut cpu: Cpu6510) {
+    let data = cpu.regs.x
+    cpu.regs.a = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.tay(mut cpu: Cpu6510) {
+    let data = cpu.regs.a
+    cpu.regs.y = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.tya(mut cpu: Cpu6510) {
+    let data = cpu.regs.y
+    cpu.regs.a = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.tsx(mut cpu: Cpu6510) {
+    let data = cpu.regs.sp
+    cpu.regs.x = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.pla(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        3 => {
+            let address = make_address(0x01, cpu.regs.sp)
+            let data = FlatBus.read(bus, address)
+            cpu.regs.a = data
+            Cpu6510.set_nz(mut cpu, data)
+        }
+        _ => ()
+    }
+}
+
+priv fn Cpu6510.plp(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        3 => {
+            let address = make_address(0x01, cpu.regs.sp)
+            cpu.regs.p = FlatBus.read(bus, address)
+        }
+        _ => ()
+    }
+}
+
+priv fn Cpu6510.pha(mut cpu: Cpu6510, mut bus: FlatBus) {
+    if cpu.cycle == 2 {
+        Cpu6510.write_stack(mut cpu, mut bus, cpu.regs.a)
+    }
+}
+
+priv fn Cpu6510.php(mut cpu: Cpu6510, mut bus: FlatBus) {
+    if cpu.cycle == 2 {
+        Cpu6510.write_stack(mut cpu, mut bus, cpu.regs.p | FLAG_BREAK | FLAG_RESERVED)
+    }
+}
+
+priv fn Cpu6510.and(mut cpu: Cpu6510) {
+    let result = cpu.regs.a & cpu.data
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.eor(mut cpu: Cpu6510) {
+    let result = cpu.regs.a ^ cpu.data
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.ora(mut cpu: Cpu6510) {
+    let result = cpu.regs.a | cpu.data
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.adc(mut cpu: Cpu6510) {
+    let ac: u16 = cpu.regs.a.to_u16()
+    let value: u16 = cpu.data.to_u16()
+    let carry: u16 = if Cpu6510.test_flag(cpu, FLAG_CARRY) { 1 } else { 0 }
+    let temp: u16 = if !Cpu6510.test_flag(cpu, FLAG_DECIMAL) {
+        ac + value + carry
+    } else {
+        let mut_t: u16 = (ac & 0x0f) + (value & 0x0f) + carry
+        if mut_t > 0x09 {
+            mut_t = mut_t + 0x06
+        }
+        mut_t = mut_t + (ac & 0xf0) + (value & 0xf0)
+        if (mut_t & 0x01f0) > 0x90 {
+            mut_t = mut_t + 0x60
+        }
+        mut_t
+    }
+    Cpu6510.update_flag(mut cpu, FLAG_OVERFLOW, ((ac ^ value) & 0x80) == 0 && ((ac ^ temp) & 0x80) == 0x80)
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, temp > 0xff)
+    let result = (temp & 0xff).to_u8()
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.sbc(mut cpu: Cpu6510) {
+    let ac: u16 = cpu.regs.a.to_u16()
+    let value: u16 = cpu.data.to_u16()
+    let carry: u16 = if Cpu6510.test_flag(cpu, FLAG_CARRY) { 0 } else { 1 }
+    let temp: u16 = if !Cpu6510.test_flag(cpu, FLAG_DECIMAL) {
+        ac - value - carry
+    } else {
+        let mut_t: u16 = (ac & 0x0f) - (value & 0x0f) - carry
+        if (mut_t & 0x10) != 0 {
+            mut_t = ((mut_t - 0x06) & 0x0f) | ((ac & 0xf0) - (value & 0xf0) - 0x10)
+        } else {
+            mut_t = (mut_t & 0x0f) | ((ac & 0xf0) - (value & 0xf0))
+        }
+        if (mut_t & 0x0100) != 0 {
+            mut_t = mut_t - 0x60
+        }
+        mut_t
+    }
+    Cpu6510.update_flag(mut cpu, FLAG_OVERFLOW, ((ac ^ temp) & 0x80) != 0 && ((ac ^ value) & 0x80) == 0x80)
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, temp < 0x100)
+    let result = (temp & 0xff).to_u8()
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.bit(mut cpu: Cpu6510) {
+    let data = cpu.data
+    let a = cpu.regs.a
+    Cpu6510.update_flag(mut cpu, FLAG_NEGATIVE, (data & 0x80) != 0)
+    Cpu6510.update_flag(mut cpu, FLAG_OVERFLOW, (0x40 & data) != 0)
+    Cpu6510.update_flag(mut cpu, FLAG_ZERO, (data & a) == 0)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.cmp(mut cpu: Cpu6510) {
+    let result = cpu.regs.a.to_u16() - cpu.data.to_u16()
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, result < 0x100)
+    Cpu6510.set_nz(mut cpu, (result & 0xff).to_u8())
+}
+
+@overflow(wrap)
+priv fn Cpu6510.cpx(mut cpu: Cpu6510) {
+    let result = cpu.regs.x.to_u16() - cpu.data.to_u16()
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, result < 0x100)
+    Cpu6510.set_nz(mut cpu, (result & 0xff).to_u8())
+}
+
+@overflow(wrap)
+priv fn Cpu6510.cpy(mut cpu: Cpu6510) {
+    let result = cpu.regs.y.to_u16() - cpu.data.to_u16()
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, result < 0x100)
+    Cpu6510.set_nz(mut cpu, (result & 0xff).to_u8())
+}
+
+@overflow(wrap)
+priv fn Cpu6510.dec(mut cpu: Cpu6510) {
+    let result = cpu.data - 1
+    cpu.data = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.dex(mut cpu: Cpu6510) {
+    let result = cpu.regs.x - 1
+    cpu.regs.x = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.dey(mut cpu: Cpu6510) {
+    let result = cpu.regs.y - 1
+    cpu.regs.y = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.inc(mut cpu: Cpu6510) {
+    let result = cpu.data + 1
+    cpu.data = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.inx(mut cpu: Cpu6510) {
+    let result = cpu.regs.x + 1
+    cpu.regs.x = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.iny(mut cpu: Cpu6510) {
+    let result = cpu.regs.y + 1
+    cpu.regs.y = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.asl(mut cpu: Cpu6510) {
+    let data = cpu.data
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, (data & 0x80) != 0)
+    let result = ((data.to_u16()) << 1).to_u8()
+    cpu.data = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.asl_implied(mut cpu: Cpu6510) {
+    let data = cpu.regs.a
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, (data & 0x80) != 0)
+    let result = ((data.to_u16()) << 1).to_u8()
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.lsr(mut cpu: Cpu6510) {
+    let data = cpu.data
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, (data & 0x01) != 0)
+    let result = data >> 1
+    cpu.data = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.lsr_implied(mut cpu: Cpu6510) {
+    let data = cpu.regs.a
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, (data & 0x01) != 0)
+    let result = data >> 1
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.rol(mut cpu: Cpu6510) {
+    let data = cpu.data
+    let temp: u16 = (data.to_u16()) << 1
+    if Cpu6510.test_flag(cpu, FLAG_CARRY) {
+        temp = temp | 0x01
+    }
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, temp > 0xff)
+    let result = (temp & 0xff).to_u8()
+    cpu.data = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.rol_implied(mut cpu: Cpu6510) {
+    let data = cpu.regs.a
+    let temp: u16 = (data.to_u16()) << 1
+    if Cpu6510.test_flag(cpu, FLAG_CARRY) {
+        temp = temp | 0x01
+    }
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, temp > 0xff)
+    let result = (temp & 0xff).to_u8()
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.ror(mut cpu: Cpu6510) {
+    let data: u16 = cpu.data.to_u16()
+    let temp: u16 = if Cpu6510.test_flag(cpu, FLAG_CARRY) { data | 0x100 } else { data }
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, (temp & 0x01) != 0)
+    temp = temp >> 1
+    let result = (temp & 0xff).to_u8()
+    cpu.data = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.ror_implied(mut cpu: Cpu6510) {
+    let data: u16 = cpu.regs.a.to_u16()
+    let temp: u16 = if Cpu6510.test_flag(cpu, FLAG_CARRY) { data | 0x100 } else { data }
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, (temp & 0x01) != 0)
+    temp = temp >> 1
+    let result = (temp & 0xff).to_u8()
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.jsr(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => ()
+        3 => Cpu6510.write_stack(mut cpu, mut bus, hi_byte(cpu.regs.pc))
+        4 => Cpu6510.write_stack(mut cpu, mut bus, lo_byte(cpu.regs.pc))
+        5 => cpu.address_hi = FlatBus.read(bus, cpu.regs.pc)
+        6 => cpu.regs.pc = make_address(cpu.address_hi, cpu.address_lo)
+        _ => ()
+    }
+}
+
+priv fn Cpu6510.rts(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        3 => {
+            let address = make_address(0x01, cpu.regs.sp)
+            cpu.regs.pc = FlatBus.read(bus, address).to_u16()
+            cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        }
+        4 => {
+            let address = make_address(0x01, cpu.regs.sp)
+            let pch = FlatBus.read(bus, address)
+            cpu.regs.pc = make_address(pch, cpu.regs.pc.to_u8())
+        }
+        5 => cpu.regs.pc = cpu.regs.pc.wrapping_add(1)
+        _ => ()
+    }
+}
+
+priv fn Cpu6510.brk(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => Cpu6510.write_stack(mut cpu, mut bus, hi_byte(cpu.regs.pc))
+        3 => Cpu6510.write_stack(mut cpu, mut bus, lo_byte(cpu.regs.pc))
+        4 => Cpu6510.write_stack(mut cpu, mut bus, cpu.regs.p | FLAG_BREAK | FLAG_RESERVED)
+        5 => cpu.regs.pc = FlatBus.read(bus, 0xfffe).to_u16()
+        6 => {
+            let pch = FlatBus.read(bus, 0xffff)
+            cpu.regs.pc = make_address(pch, cpu.regs.pc.to_u8())
+            Cpu6510.set_flag(mut cpu, FLAG_INT_DISABLE)
+        }
+        _ => ()
+    }
+}
+
+priv fn Cpu6510.rti(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        3 => {
+            let address = make_address(0x01, cpu.regs.sp)
+            let p = FlatBus.read(bus, address)
+            cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+            cpu.regs.p = p
+        }
+        4 => {
+            let address = make_address(0x01, cpu.regs.sp)
+            cpu.regs.pc = FlatBus.read(bus, address).to_u16()
+            cpu.regs.sp = cpu.regs.sp.wrapping_add(1)
+        }
+        5 => {
+            let address = make_address(0x01, cpu.regs.sp)
+            let pch = FlatBus.read(bus, address)
+            cpu.regs.pc = make_address(pch, cpu.regs.pc.to_u8())
+        }
+        _ => ()
+    }
+}
+
+priv fn Cpu6510.branch(mut cpu: Cpu6510, mut bus: FlatBus, flag: u8, value: bool) fails { std.Malformed } {
+    if cpu.cycle == 2 {
+        let cond = Cpu6510.test_flag(cpu, flag) == value
+        if cond {
+            let offset: i8 = cpu.data.to_i8()
+            if offset < 0 {
+                cpu.regs.pc = cpu.regs.pc.wrapping_sub((offset.to_i16() * -1).to_u16())
+            } else {
+                cpu.regs.pc = cpu.regs.pc.wrapping_add(offset.to_u16())
+            }
+        } else {
+            Cpu6510.load_next_program(mut cpu, mut bus)?
+        }
+    }
+}
+
+priv fn Cpu6510.ane(mut cpu: Cpu6510) {
+    let result = cpu.regs.a & cpu.regs.x & cpu.data
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.anx(mut cpu: Cpu6510) {
+    let result = cpu.regs.a & cpu.data
+    cpu.regs.a = result
+    cpu.regs.x = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.alr(mut cpu: Cpu6510) {
+    let value = cpu.regs.a & cpu.data
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, (value & 0x01) != 0)
+    let result = value >> 1
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+@overflow(wrap)
+priv fn Cpu6510.axs(mut cpu: Cpu6510) {
+    let result = (cpu.regs.a & cpu.regs.x).to_u16() - cpu.data.to_u16()
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, result < 0x100)
+    cpu.regs.x = (result & 0xff).to_u8()
+    Cpu6510.set_nz(mut cpu, (result & 0xff).to_u8())
+}
+
+priv fn Cpu6510.lax(mut cpu: Cpu6510) {
+    let data = cpu.data
+    cpu.regs.a = data
+    cpu.regs.x = data
+    Cpu6510.set_nz(mut cpu, data)
+}
+
+priv fn Cpu6510.lse(mut cpu: Cpu6510) {
+    let value = cpu.data
+    Cpu6510.update_flag(mut cpu, FLAG_CARRY, (value & 0x01) != 0)
+    let result = cpu.regs.a ^ (value >> 1)
+    cpu.regs.a = result
+    Cpu6510.set_nz(mut cpu, result)
+}
+
+priv fn Cpu6510.irq(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => Cpu6510.write_stack(mut cpu, mut bus, hi_byte(cpu.regs.pc))
+        3 => Cpu6510.write_stack(mut cpu, mut bus, lo_byte(cpu.regs.pc))
+        4 => Cpu6510.write_stack(mut cpu, mut bus, cpu.regs.p & 0xef)
+        5 => cpu.regs.pc = FlatBus.read(bus, 0xfffe).to_u16()
+        6 => {
+            let pch = FlatBus.read(bus, 0xffff)
+            cpu.regs.pc = make_address(pch, cpu.regs.pc.to_u8())
+            Cpu6510.set_flag(mut cpu, FLAG_INT_DISABLE)
+        }
+        _ => ()
+    }
+}
+
+priv fn Cpu6510.nmi(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => Cpu6510.write_stack(mut cpu, mut bus, hi_byte(cpu.regs.pc))
+        3 => Cpu6510.write_stack(mut cpu, mut bus, lo_byte(cpu.regs.pc))
+        4 => Cpu6510.write_stack(mut cpu, mut bus, cpu.regs.p & 0xef)
+        5 => cpu.regs.pc = FlatBus.read(bus, 0xfffa).to_u16()
+        6 => {
+            let pch = FlatBus.read(bus, 0xfffb)
+            cpu.regs.pc = make_address(pch, cpu.regs.pc.to_u8())
+            Cpu6510.set_flag(mut cpu, FLAG_INT_DISABLE)
+            FlatBus.ack_nmi(mut bus)
+        }
+        _ => ()
+    }
+}
+
+priv fn Cpu6510.rst(mut cpu: Cpu6510, mut bus: FlatBus) {
+    match cpu.cycle {
+        2 => ()
+        3 => ()
+        4 => cpu.regs.pc = FlatBus.read(bus, 0xfffc).to_u16()
+        5 => {
+            let pch = FlatBus.read(bus, 0xfffd)
+            cpu.regs.pc = make_address(pch, cpu.regs.pc.to_u8())
+        }
+        _ => ()
+    }
+}
+
+pub fn Cpu6510.get_register(cpu: Cpu6510, reg: Register) -> u8 {
+    match reg {
+        .A => cpu.regs.a
+        .X => cpu.regs.x
+        .Y => cpu.regs.y
+        .SP => cpu.regs.sp
+        .PCL => cpu.regs.pc.to_u8()
+        .PCH => (cpu.regs.pc >> 8).to_u8()
+        .P => cpu.regs.p
+    }
+}
+
+pub fn Cpu6510.set_register(mut cpu: Cpu6510, reg: Register, value: u8) {
+    match reg {
+        .A => cpu.regs.a = value
+        .X => cpu.regs.x = value
+        .Y => cpu.regs.y = value
+        .SP => cpu.regs.sp = value
+        .PCL => cpu.regs.pc = (cpu.regs.pc & 0xff00) | (value.to_u16())
+        .PCH => cpu.regs.pc = ((value.to_u16()) << 8) | (cpu.regs.pc & 0xff)
+        .P => cpu.regs.p = value
+    }
+}
+
+pub fn Cpu6510.get_pc(cpu: Cpu6510) -> u16 {
+    if cpu.cycle == 1 {
+        cpu.regs.pc.wrapping_sub(1)
+    } else {
+        cpu.regs.pc
+    }
+}
+
+pub fn Cpu6510.set_pc(mut cpu: Cpu6510, value: u16) {
+    cpu.regs.pc = value
+    cpu.uops = load_program(.Start)
+    cpu.cycle = 0
+}
+
+priv fn hex_digit(n: u8) -> str {
+    match n {
+        0 => "0"
+        1 => "1"
+        2 => "2"
+        3 => "3"
+        4 => "4"
+        5 => "5"
+        6 => "6"
+        7 => "7"
+        8 => "8"
+        9 => "9"
+        10 => "a"
+        11 => "b"
+        12 => "c"
+        13 => "d"
+        14 => "e"
+        15 => "f"
+        _ => "?"
+    }
+}
+
+priv fn hex2(v: u8) -> str {
+    let s = ""
+    s.push(hex_digit(v >> 4))
+    s.push(hex_digit(v & 0x0f))
+    s
+}
+
+/// Rust `Display` for Cpu6510: hex registers + NvBdIzC flag letters.
+pub fn cpu_show(cpu: Cpu6510) -> str {
+    let p = cpu.regs.p
+    let n = if (p & FLAG_NEGATIVE) != 0 { "N" } else { "n" }
+    let v = if (p & FLAG_OVERFLOW) != 0 { "V" } else { "v" }
+    let b = if (p & FLAG_BREAK) != 0 { "B" } else { "b" }
+    let d = if (p & FLAG_DECIMAL) != 0 { "D" } else { "d" }
+    let i = if (p & FLAG_INT_DISABLE) != 0 { "I" } else { "i" }
+    let z = if (p & FLAG_ZERO) != 0 { "Z" } else { "z" }
+    let c = if (p & FLAG_CARRY) != 0 { "C" } else { "c" }
+    "${hex2(cpu.regs.a)} ${hex2(cpu.regs.x)} ${hex2(cpu.regs.y)} ${hex2(cpu.regs.sp)} $n$v$b$d$i$z$c"
+}

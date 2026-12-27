@@ -1,0 +1,296 @@
+namespace copper64
+
+// Port of crates/engine/src/chip/cia/{cia,rtc}.rs + signal/*.
+
+@derive(Copy, Eq)
+pub enum PinState { High, Low }
+
+@derive(Copy, Eq)
+pub struct Pin { pub state: PinState, pub last: PinState }
+
+pub fn Pin.new_high() -> Pin { Pin { state: .High, last: .High } }
+pub fn Pin.new_low() -> Pin { Pin { state: .Low, last: .Low } }
+pub fn Pin.is_high(p: Pin) -> bool { p.state is .High }
+pub fn Pin.is_low(p: Pin) -> bool { p.state is .Low }
+pub fn Pin.is_falling(p: Pin) -> bool { p.last is .High && p.state is .Low }
+pub fn Pin.is_rising(p: Pin) -> bool { p.last is .Low && p.state is .High }
+pub fn Pin.set_active(mut p: Pin, active: bool) {
+    p.last = p.state
+    p.state = if active { .High } else { .Low }
+}
+
+@derive(Copy, Eq)
+pub struct IrqLine { pub signal: u8 }
+pub fn IrqLine.new() -> IrqLine { IrqLine { signal: 0 } }
+pub fn IrqLine.is_low(l: IrqLine) -> bool { l.signal != 0 }
+pub fn IrqLine.reset(mut l: IrqLine) { l.signal = 0 }
+pub fn IrqLine.set_low(mut l: IrqLine, source: u64, value: bool) {
+    if value {
+        l.signal = l.signal | ((1 << source).to_u8())
+    } else {
+        l.signal = l.signal & (0xff ^ ((1 << source).to_u8()))
+    }
+}
+
+@derive(Copy, Eq)
+pub struct IoPort { pub direction: u8, pub input: u8, pub output: u8 }
+pub fn IoPort.new(direction: u8, input: u8) -> IoPort { IoPort { direction, input, output: 0 } }
+pub fn IoPort.reset(mut p: IoPort) { p.direction = 0; p.input = 0xff; p.output = 0 }
+pub fn IoPort.get_direction(p: IoPort) -> u8 { p.direction }
+pub fn IoPort.get_value(p: IoPort) -> u8 { (p.output & p.direction) | (p.input & (0xff ^ p.direction)) }
+pub fn IoPort.get_value_2(p: IoPort, input: u8) -> u8 { (p.output & p.direction) | (input & (0xff ^ p.direction)) }
+pub fn IoPort.set_direction(mut p: IoPort, d: u8) { p.direction = d }
+pub fn IoPort.set_input(mut p: IoPort, v: u8) { p.input = v }
+pub fn IoPort.set_value(mut p: IoPort, v: u8) { p.output = v }
+
+@derive(Copy, Eq)
+pub struct IrqControl { pub data: u8, pub mask: u8 }
+pub fn IrqControl.new() -> IrqControl { IrqControl { data: 0, mask: 0 } }
+pub fn IrqControl.reset(mut c: IrqControl) { c.data = 0; c.mask = 0 }
+pub fn IrqControl.set_event(mut c: IrqControl, bit: u64) { c.data = c.data | ((1 << bit).to_u8()) }
+pub fn IrqControl.is_triggered(c: IrqControl) -> bool { (c.mask & c.data) != 0 }
+pub fn IrqControl.get_data(c: IrqControl) -> u8 {
+    if IrqControl.is_triggered(c) { c.data | 0x80 } else { c.data }
+}
+pub fn IrqControl.clear(mut c: IrqControl) { c.data = 0 }
+pub fn IrqControl.update_mask(mut c: IrqControl, mask: u8) {
+    if (mask & 0x80) != 0 {
+        c.mask = c.mask | (mask & 0x1f)
+    } else {
+        c.mask = c.mask & (0xff ^ (mask & 0x1f))
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Rtc {
+    pub enabled: bool
+    pub hours: u8
+    pub minutes: u8
+    pub seconds: u8
+    pub tenth: u8
+    pub pm: bool
+}
+
+pub fn Rtc.new() -> Rtc { Rtc { enabled: true, hours: 0, minutes: 0, seconds: 0, tenth: 0, pm: false } }
+
+@overflow(wrap)
+pub fn Rtc.tick(mut r: Rtc) {
+    if r.enabled {
+        r.tenth = r.tenth + 1
+        if r.tenth == 10 {
+            r.tenth = 0
+            r.seconds = r.seconds + 1
+            if r.seconds == 60 {
+                r.seconds = 0
+                r.minutes = r.minutes + 1
+                if r.minutes == 60 {
+                    r.minutes = 0
+                    r.hours = r.hours + 1
+                    if r.hours == 12 {
+                        r.pm = !r.pm
+                    }
+                    if r.hours == 13 {
+                        r.hours = 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn Rtc.get_hours(r: Rtc) -> u8 { r.hours }
+pub fn Rtc.get_minutes(r: Rtc) -> u8 { r.minutes }
+pub fn Rtc.get_seconds(r: Rtc) -> u8 { r.seconds }
+pub fn Rtc.get_tenth(r: Rtc) -> u8 { r.tenth }
+pub fn Rtc.get_pm(r: Rtc) -> bool { r.pm }
+pub fn Rtc.set_enabled(mut r: Rtc, e: bool) { r.enabled = e }
+pub fn Rtc.set_hours(mut r: Rtc, v: u8) { r.hours = v }
+pub fn Rtc.set_minutes(mut r: Rtc, v: u8) { r.minutes = v }
+pub fn Rtc.set_seconds(mut r: Rtc, v: u8) { r.seconds = v }
+pub fn Rtc.set_tenth(mut r: Rtc, v: u8) { r.tenth = v }
+pub fn Rtc.set_pm(mut r: Rtc, pm: bool) { r.pm = pm }
+
+@derive(Copy, Eq)
+pub enum CiaMode { Cia1, Cia2 }
+
+pub struct Cia {
+    pub mode: CiaMode
+    pub irq_control: IrqControl
+    pub irq_delay: CycleCounter
+    pub timer_a: Timer
+    pub timer_b: Timer
+    pub tod_alarm: Rtc
+    pub tod_clock: Rtc
+    pub tod_set_alarm: bool
+    pub cnt_pin: Pin
+    pub port_a: IoPort
+    pub port_b: IoPort
+}
+
+pub fn Cia.new(mode: CiaMode) -> Cia {
+    Cia {
+        mode,
+        irq_control: IrqControl.new(),
+        irq_delay: CycleCounter.new(0xffff),
+        timer_a: Timer.new(.TimerA),
+        timer_b: Timer.new(.TimerB),
+        tod_alarm: Rtc.new(),
+        tod_clock: Rtc.new(),
+        tod_set_alarm: false,
+        cnt_pin: Pin.new_high(),
+        port_a: IoPort.new(0x00, 0xff),
+        port_b: IoPort.new(0x00, 0xff),
+    }
+}
+
+pub fn Cia.irq_source(c: Cia) -> u64 {
+    match c.mode { .Cia1 => 0, .Cia2 => 1 }
+}
+
+pub fn Cia.reset(mut c: Cia, mut flag: Pin, mut irq: IrqLine) {
+    IrqControl.reset(mut c.irq_control)
+    CycleCounter.reset(mut c.irq_delay)
+    Timer.reset(mut c.timer_a)
+    Timer.reset(mut c.timer_b)
+    c.tod_set_alarm = false
+    Pin.set_active(mut c.cnt_pin, true)
+    Pin.set_active(mut flag, false)
+    IoPort.reset(mut c.port_a)
+    IoPort.reset(mut c.port_b)
+}
+
+pub fn Cia.clock(mut c: Cia, mut flag: Pin, mut irq: IrqLine) {
+    let cnt_rising = Pin.is_rising(c.cnt_pin)
+    Timer.feed_source(mut c.timer_a, FeedSource { timer_a_output: false, cnt_rising })
+    let timer_a_output = Timer.clock(mut c.timer_a)
+    Timer.feed_source(mut c.timer_b, FeedSource { timer_a_output, cnt_rising })
+    let timer_b_output = Timer.clock(mut c.timer_b)
+    let irq_event: bool = false
+    if timer_a_output {
+        IrqControl.set_event(mut c.irq_control, 0)
+        irq_event = true
+    }
+    if timer_b_output {
+        IrqControl.set_event(mut c.irq_control, 1)
+        irq_event = true
+    }
+    if Pin.is_falling(flag) {
+        IrqControl.set_event(mut c.irq_control, 4)
+        irq_event = true
+    }
+    if irq_event && IrqControl.is_triggered(c.irq_control) {
+        CycleCounter.feed(mut c.irq_delay, 1)
+    }
+    if CycleCounter.has_cycle(c.irq_delay, 2) {
+        IrqLine.set_low(mut irq, Cia.irq_source(c), true)
+    }
+    CycleCounter.clock(mut c.irq_delay)
+}
+
+pub fn Cia.process_vsync(mut c: Cia) {
+    Rtc.tick(mut c.tod_clock)
+}
+
+priv fn to_bcd(num: u8) -> u8 { ((num / 10) << 4) | (num % 10) }
+priv fn from_bcd(decimal: u8) -> u8 { (decimal >> 4) * 10 + (decimal & 0x0f) }
+
+pub fn Cia.read(mut c: Cia, reg: u8, input_a: u8, input_b: u8, mut flag: Pin, mut irq: IrqLine) -> u8 {
+    let value = Cia.peek(c, reg, input_a, input_b)
+    match reg {
+        0x08 => Rtc.set_enabled(mut c.tod_clock, true)
+        0x0d => {
+            IrqControl.clear(mut c.irq_control)
+            CycleCounter.reset(mut c.irq_delay)
+            IrqLine.set_low(mut irq, Cia.irq_source(c), false)
+        }
+        _ => ()
+    }
+    value
+}
+
+priv fn set_bit7(value: u8, on: bool) -> u8 {
+    if on { value | 0x80 } else { value & 0x7f }
+}
+
+pub fn Cia.peek(c: Cia, reg: u8, input_a: u8, input_b: u8) -> u8 {
+    match reg {
+        0x00 => IoPort.get_value_2(c.port_a, input_a)
+        0x01 => Cia.read_port_b(c, input_b)
+        0x02 => c.port_a.direction
+        0x03 => c.port_b.direction
+        0x04 => Timer.get_counter_lo(c.timer_a)
+        0x05 => Timer.get_counter_hi(c.timer_a)
+        0x06 => Timer.get_counter_lo(c.timer_b)
+        0x07 => Timer.get_counter_hi(c.timer_b)
+        0x08 => to_bcd(Rtc.get_tenth(c.tod_clock))
+        0x09 => to_bcd(Rtc.get_seconds(c.tod_clock))
+        0x0a => to_bcd(Rtc.get_minutes(c.tod_clock))
+        0x0b => set_bit7(to_bcd(Rtc.get_hours(c.tod_clock)), Rtc.get_pm(c.tod_clock))
+        0x0c => 0
+        0x0d => IrqControl.get_data(c.irq_control)
+        0x0e => Timer.get_config(c.timer_a)
+        0x0f => set_bit7(Timer.get_config(c.timer_b), c.tod_set_alarm)
+        _ => 0
+    }
+}
+
+priv fn Cia.read_port_b(c: Cia, input: u8) -> u8 {
+    let result = IoPort.get_value_2(c.port_b, input)
+    if Timer.is_pb_on(c.timer_a) {
+        result = result & (0xff ^ 0x40) | (if Timer.get_pb_output(c.timer_a) { 0x40 } else { 0 })
+    }
+    if Timer.is_pb_on(c.timer_b) {
+        result = result & (0xff ^ 0x80) | (if Timer.get_pb_output(c.timer_b) { 0x80 } else { 0 })
+    }
+    result
+}
+
+pub fn Cia.write(mut c: Cia, reg: u8, value: u8) {
+    match reg {
+        0x00 => IoPort.set_value(mut c.port_a, value)
+        0x01 => IoPort.set_value(mut c.port_b, value)
+        0x02 => IoPort.set_direction(mut c.port_a, value)
+        0x03 => IoPort.set_direction(mut c.port_b, value)
+        0x04 => Timer.set_latch_lo(mut c.timer_a, value)
+        0x05 => Timer.set_latch_hi(mut c.timer_a, value)
+        0x06 => Timer.set_latch_lo(mut c.timer_b, value)
+        0x07 => Timer.set_latch_hi(mut c.timer_b, value)
+        0x08 => {
+            if c.tod_set_alarm { Rtc.set_tenth(mut c.tod_alarm, from_bcd(value & 0x0f)) } else { Rtc.set_tenth(mut c.tod_clock, from_bcd(value & 0x0f)) }
+        }
+        0x09 => {
+            if c.tod_set_alarm { Rtc.set_seconds(mut c.tod_alarm, from_bcd(value & 0x7f)) } else { Rtc.set_seconds(mut c.tod_clock, from_bcd(value & 0x7f)) }
+        }
+        0x0a => {
+            if c.tod_set_alarm { Rtc.set_minutes(mut c.tod_alarm, from_bcd(value & 0x7f)) } else { Rtc.set_minutes(mut c.tod_clock, from_bcd(value & 0x7f)) }
+        }
+        0x0b => {
+            if c.tod_set_alarm {
+                Rtc.set_enabled(mut c.tod_alarm, false)
+                Rtc.set_hours(mut c.tod_alarm, from_bcd(value & 0x7f))
+                Rtc.set_pm(mut c.tod_alarm, (value & 0x80) != 0)
+            } else {
+                Rtc.set_enabled(mut c.tod_clock, false)
+                Rtc.set_hours(mut c.tod_clock, from_bcd(value & 0x7f))
+                Rtc.set_pm(mut c.tod_clock, (value & 0x80) != 0)
+            }
+        }
+        0x0c => ()
+        0x0d => {
+            IrqControl.update_mask(mut c.irq_control, value)
+            if IrqControl.is_triggered(c.irq_control) {
+                CycleCounter.feed(mut c.irq_delay, 1)
+            }
+        }
+        0x0e => Timer.set_config(mut c.timer_a, value)
+        0x0f => {
+            Timer.set_config(mut c.timer_b, value)
+            c.tod_set_alarm = (value & 0x80) != 0
+        }
+        _ => ()
+    }
+}
+
+pub fn IrqControl.get_mask(c: IrqControl) -> u8 { c.mask }
+pub fn IrqControl.set_mask(mut c: IrqControl, mask: u8) { c.mask = mask }
+pub fn IrqControl.clear_events(mut c: IrqControl, events: u8) { c.data = c.data & (0xff ^ events) }

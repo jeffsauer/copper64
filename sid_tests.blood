@@ -1,0 +1,25 @@
+namespace copper64
+
+test "sid triangle voice produces samples" {
+    let sid = Sid.new(.Mos6581)
+    Sid.write(mut sid, 0x00, 0x00, 0)
+    Sid.write(mut sid, 0x01, 0x10, 0)
+    Sid.write(mut sid, 0x04, 0x21, 0)
+    Sid.write(mut sid, 0x05, 0xf0, 0)
+    Sid.write(mut sid, 0x06, 0x00, 0)
+    Sid.process_vsync(mut sid, 441)
+    assert Sid.samples(sid).len() == 1
+    Sid.process_vsync(mut sid, 882)
+    assert Sid.samples(sid).len() == 2
+}
+
+test "sid gate off releases envelope" {
+    let sid = Sid.new(.Mos8580)
+    Sid.write(mut sid, 0x04, 0x21, 0)
+    Sid.write(mut sid, 0x05, 0xff, 0)
+    Sid.write(mut sid, 0x06, 0xff, 0)
+    Sid.process_vsync(mut sid, 1000)
+    Sid.write(mut sid, 0x04, 0x20, 1000)
+    Sid.process_vsync(mut sid, 2000)
+    assert Sid.samples(sid).len() > 0
+}

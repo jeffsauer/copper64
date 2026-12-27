@@ -1,0 +1,45 @@
+namespace copper64
+
+test "cia timer_a interrupt" {
+    let cia = Cia.new(.Cia1)
+    let flag = Pin.new_low()
+    let irq = IrqLine.new()
+    Cia.reset(mut cia, mut flag, mut irq)
+    Cia.write(mut cia, 0x04, 0x01)
+    Cia.write(mut cia, 0x05, 0x00)
+    Cia.clock(mut cia, mut flag, mut irq)
+    Cia.clock(mut cia, mut flag, mut irq)
+    Cia.write(mut cia, 0x0d, 0x81)
+    Cia.write(mut cia, 0x0e, 0x09)
+    Cia.clock(mut cia, mut flag, mut irq)
+    Cia.clock(mut cia, mut flag, mut irq)
+    Cia.clock(mut cia, mut flag, mut irq)
+    Cia.clock(mut cia, mut flag, mut irq)
+    assert Timer.get_counter(cia.timer_a) == 1
+    assert IrqLine.is_low(irq)
+}
+
+test "cia tod bcd read" {
+    let cia = Cia.new(.Cia1)
+    Cia.write(mut cia, 0x0b, 0x82)
+    Cia.write(mut cia, 0x0a, 0x59)
+    Cia.write(mut cia, 0x09, 0x59)
+    assert Cia.peek(cia, 0x0b, 0xff, 0xff) == 0x82
+    assert Cia.peek(cia, 0x0a, 0xff, 0xff) == 0x59
+}
+
+test "rtc tick wraps hours" {
+    let r = Rtc.new()
+    Rtc.set_hours(mut r, 11)
+    Rtc.set_minutes(mut r, 59)
+    Rtc.set_seconds(mut r, 59)
+    Rtc.set_tenth(mut r, 9)
+    Rtc.tick(mut r)
+    assert Rtc.get_hours(r) == 12
+    assert Rtc.get_pm(r)
+    Rtc.set_tenth(mut r, 9)
+    Rtc.set_seconds(mut r, 59)
+    Rtc.set_minutes(mut r, 59)
+    Rtc.tick(mut r)
+    assert Rtc.get_hours(r) == 1
+}

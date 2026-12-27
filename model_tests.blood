@@ -1,0 +1,31 @@
+namespace copper64
+
+test "model pal" {
+    if system_model_from("pal") is .Some(m) {
+        assert m.cpu_freq == 985248
+        assert m.cycles_per_frame == 19656
+        assert m.memory_size == 65536
+    } else {
+        assert false
+    }
+}
+
+test "model ntsc" {
+    if system_model_from("c64-ntsc") is .Some(m) {
+        assert m.cpu_freq == 1022727
+        assert m.cycles_per_frame == 17095
+    } else {
+        assert false
+    }
+}
+
+test "model invalid" {
+    assert system_model_from("bogus") is .None
+}
+
+test "model frame duration ns" {
+    // GUI frame pacing: cycles_per_frame * 1e9 / cpu_freq ns per frame.
+    // PAL ~50.125 Hz, NTSC ~59.83 Hz at 1.023 MHz.
+    assert (19656u64 * 1000000000) / 985248 == 19950306
+    assert (17095u64 * 1000000000) / 1022727 == 16715115
+}

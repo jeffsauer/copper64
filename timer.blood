@@ -1,0 +1,227 @@
+namespace copper64
+
+// Port of crates/engine/src/chip/cia/timer.rs (Timer + enums).
+// Delay bit positions mirror the Rust `Delay` enum exactly.
+@derive(Copy, Eq)
+pub enum TimerMode { TimerA, TimerB }
+
+@derive(Copy, Eq)
+priv enum InputMode { SystemClock, External, TimerA, TimerAWithCNT }
+
+@derive(Copy, Eq)
+priv enum OutputMode { Pulse, Toggle }
+
+@derive(Copy, Eq)
+priv enum RunMode { Continuous, OneShot }
+
+@derive(Copy)
+pub struct Timer {
+    pub mode: TimerMode
+    pub enabled: bool
+    pub input_mode: InputMode
+    pub output_mode: OutputMode
+    pub pb_on: bool
+    pub run_mode: RunMode
+    pub counter: u16
+    pub delay: CycleCounter
+    pub latch: u16
+    pub pb_output: bool
+    pub pb_toggle: bool
+}
+
+priv const DELAY_COUNT0: u16 = 1
+priv const DELAY_COUNT1: u16 = 1 << 1
+priv const DELAY_COUNT2: u16 = 1 << 2
+priv const DELAY_COUNT3: u16 = 1 << 3
+priv const DELAY_LOAD0: u16 = 1 << 4
+priv const DELAY_LOAD1: u16 = 1 << 5
+priv const DELAY_PBLOW0: u16 = 1 << 6
+priv const DELAY_PBLOW1: u16 = 1 << 7
+priv const CYCLE_DELAY_MASK: u16 = 0xffff ^ (DELAY_LOAD0 | DELAY_PBLOW0)
+
+pub fn Timer.new(mode: TimerMode) -> Timer {
+    Timer {
+        mode,
+        enabled: false,
+        input_mode: .SystemClock,
+        output_mode: .Pulse,
+        pb_on: false,
+        run_mode: .OneShot,
+        counter: 0,
+        delay: CycleCounter.new(CYCLE_DELAY_MASK),
+        latch: 0,
+        pb_output: false,
+        pb_toggle: false,
+    }
+}
+
+pub fn Timer.is_pb_on(t: Timer) -> bool { t.pb_on }
+
+pub fn Timer.get_counter(t: Timer) -> u16 { t.counter }
+
+pub fn Timer.get_latch(t: Timer) -> u16 { t.latch }
+
+pub fn Timer.get_pb_output(t: Timer) -> bool { t.pb_output }
+
+pub fn Timer.reset(mut t: Timer) {
+    t.enabled = false
+    t.input_mode = .SystemClock
+    t.output_mode = .Pulse
+    t.pb_on = false
+    t.run_mode = .OneShot
+    t.counter = 0
+    CycleCounter.reset(mut t.delay)
+    t.latch = 0xffff
+    t.pb_output = false
+    t.pb_toggle = false
+}
+
+@derive(Copy)
+pub struct FeedSource { pub timer_a_output: bool, pub cnt_rising: bool }
+
+pub fn Timer.feed_source(mut t: Timer, src: FeedSource) {
+    let timer_a_output = src.timer_a_output
+    let cnt_rising = src.cnt_rising
+    match t.input_mode {
+        .SystemClock => (),
+        .External => {
+            if cnt_rising {
+                CycleCounter.feed(mut t.delay, DELAY_COUNT0)
+            }
+        }
+        .TimerA => {
+            if timer_a_output {
+                CycleCounter.feed(mut t.delay, DELAY_COUNT1)
+            }
+        }
+        .TimerAWithCNT => {
+            if timer_a_output && cnt_rising {
+                CycleCounter.feed(mut t.delay, DELAY_COUNT0)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn Timer.clock(mut t: Timer) -> bool {
+    if CycleCounter.has_cycle(t.delay, DELAY_COUNT3) {
+        t.counter = t.counter - 1
+    }
+    let underflow = if t.counter == 0 && CycleCounter.has_cycle(t.delay, DELAY_COUNT2) {
+        t.pb_toggle = !t.pb_toggle
+        if t.pb_on {
+            t.pb_output = match t.output_mode {
+                .Toggle => !t.pb_output
+                .Pulse => {
+                    CycleCounter.feed(mut t.delay, DELAY_PBLOW0)
+                    true
+                }
+            }
+        }
+        CycleCounter.feed(mut t.delay, DELAY_LOAD1)
+        if t.run_mode is .OneShot {
+            Timer.enable(mut t, false)
+            CycleCounter.remove(mut t.delay, DELAY_COUNT2)
+        }
+        true
+    } else {
+        false
+    }
+    if CycleCounter.has_cycle(t.delay, DELAY_LOAD1) {
+        t.counter = t.latch
+        CycleCounter.remove(mut t.delay, DELAY_COUNT2)
+    }
+    if CycleCounter.has_cycle(t.delay, DELAY_PBLOW1) {
+        t.pb_output = false
+    }
+    CycleCounter.clock(mut t.delay)
+    underflow
+}
+
+pub fn Timer.get_counter_lo(t: Timer) -> u8 { (t.counter & 0xff).to_u8() }
+
+pub fn Timer.get_counter_hi(t: Timer) -> u8 { (t.counter >> 8).to_u8() }
+
+priv fn set_bit(value: u8, bit: u64, on: bool) -> u8 {
+    if on {
+        value | (1 << bit).to_u8()
+    } else {
+        value & (0xff ^ ((1 << bit).to_u8()))
+    }
+}
+
+pub fn Timer.get_config(t: Timer) -> u8 {
+    let config: u8 = 0
+    config = set_bit(config, 0, t.enabled)
+    config = set_bit(config, 1, t.pb_on)
+    config = set_bit(config, 2, t.output_mode is .Toggle)
+    config = set_bit(config, 3, t.run_mode is .OneShot)
+    match t.input_mode {
+        .SystemClock => config = set_bit(config, 5, false)
+        .External => config = set_bit(config, 5, true)
+        .TimerA => {
+            config = set_bit(config, 5, false)
+            config = set_bit(config, 6, true)
+        }
+        .TimerAWithCNT => {
+            config = set_bit(config, 5, true)
+            config = set_bit(config, 6, true)
+        }
+    }
+    config
+}
+
+pub fn Timer.set_latch_lo(mut t: Timer, value: u8) {
+    t.latch = (t.latch & 0xff00) | (value.to_u16())
+}
+
+pub fn Timer.set_latch_hi(mut t: Timer, value: u8) {
+    t.latch = ((value.to_u16()) << 8) | (t.latch & 0x00ff)
+    if !t.enabled {
+        CycleCounter.feed(mut t.delay, DELAY_LOAD0)
+    }
+}
+
+pub fn Timer.set_config(mut t: Timer, value: u8) {
+    let prev_enabled = t.enabled
+    t.pb_on = (value & (1 << 1)) != 0
+    t.output_mode = if (value & (1 << 2)) != 0 { .Toggle } else { .Pulse }
+    t.run_mode = if (value & (1 << 3)) != 0 { .OneShot } else { .Continuous }
+    if (value & (1 << 4)) != 0 {
+        CycleCounter.feed(mut t.delay, DELAY_LOAD0)
+    }
+    let input_mode = match t.mode {
+        .TimerA => if (value & (1 << 5)) != 0 { 1 } else { 0 }
+        .TimerB => (value & 0x60) >> 5
+    }
+    t.input_mode = match input_mode {
+        0 => .SystemClock
+        1 => .External
+        2 => .TimerA
+        3 => .TimerAWithCNT
+        _ => .SystemClock
+    }
+    Timer.enable(mut t, (value & 1) != 0)
+    if t.enabled && !prev_enabled {
+        t.pb_toggle = true
+    }
+    if t.pb_on {
+        t.pb_output = match t.output_mode {
+            .Pulse => CycleCounter.has_cycle(t.delay, DELAY_PBLOW1)
+            .Toggle => t.pb_toggle
+        }
+    }
+}
+
+priv fn Timer.enable(mut t: Timer, enabled: bool) {
+    t.enabled = enabled
+    if enabled && t.input_mode is .SystemClock {
+        CycleCounter.feed(mut t.delay, DELAY_COUNT0)
+        CycleCounter.feed(mut t.delay, DELAY_COUNT1)
+        CycleCounter.autofeed(mut t.delay, DELAY_COUNT0, true)
+    } else {
+        CycleCounter.remove(mut t.delay, DELAY_COUNT0)
+        CycleCounter.remove(mut t.delay, DELAY_COUNT1)
+        CycleCounter.autofeed(mut t.delay, DELAY_COUNT0, false)
+    }
+}

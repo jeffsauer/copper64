@@ -1,0 +1,27 @@
+namespace copper64
+
+test "ram new_with_capacity" {
+    let ram = Ram.new(0x10000)
+    assert ram.data.len() == 0x10000
+}
+
+test "ram read_address" {
+    let ram = Ram.new(0x10000)
+    Ram.fill(mut ram, 0xfe)
+    assert Ram.read(ram, 0xffff) == 0xfe
+}
+
+test "ram write_address" {
+    let ram = Ram.new(0x10000)
+    Ram.fill(mut ram, 0xfe)
+    Ram.write(mut ram, 0x0001, 31)
+    assert Ram.read(ram, 0x0001) == 31
+}
+
+test "ram load wraps at 64k" {
+    let ram = Ram.new(0x10000)
+    Ram.load(mut ram, [1, 2, 3], 0xfffe)
+    assert Ram.read(ram, 0xfffe) == 1
+    assert Ram.read(ram, 0xffff) == 2
+    assert Ram.read(ram, 0x0000) == 3
+}

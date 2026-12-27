@@ -1,0 +1,481 @@
+namespace copper64
+
+// Port of crates/engine/src/board/{board,pla,expansion_port}.rs and
+// crates/engine/src/config.rs. Rust's `Bus` trait is concrete Board
+// read/write/rdy/irq/nmi/ack_nmi here (see NOTES.md).
+
+pub struct Config {
+    pub model: SystemModel
+    pub roms_basic: Vec<u8>
+    pub roms_charset: Vec<u8>
+    pub roms_kernal: Vec<u8>
+    pub sound_sample_rate: u32
+    pub sound_sid_filters: bool
+}
+
+pub fn Config.new(model: SystemModel) -> Config {
+    Config { model, roms_basic: Vec.new<u8>(), roms_charset: Vec.new<u8>(), roms_kernal: Vec.new<u8>(), sound_sample_rate: 44100, sound_sid_filters: true }
+}
+
+pub fn Config.new_with_roms(model: SystemModel, basic: Vec<u8>, charset: Vec<u8>, kernal: Vec<u8>) -> Config {
+    Config { model, roms_basic: basic.clone(), roms_charset: charset.clone(), roms_kernal: kernal.clone(), sound_sample_rate: 44100, sound_sid_filters: true }
+}
+
+@derive(Copy, Eq)
+pub enum Bank { Basic, Charset, Kernal, Io, Ram, RomH, RomL, Disabled }
+
+pub fn Pla.make_mode(config: Vec<Bank>) -> Vec<Bank> {
+    let banks = Vec.filled<Bank>(16, .Disabled)
+    banks[0] = config[0]
+    for i in 1..8 { banks[i] = config[1] }
+    banks[8] = config[2]
+    banks[9] = config[2]
+    banks[10] = config[3]
+    banks[11] = config[3]
+    banks[12] = config[4]
+    banks[13] = config[5]
+    banks[14] = config[6]
+    banks[15] = config[6]
+    banks
+}
+
+pub struct Pla {
+    pub modes: Vec<Vec<Bank>>
+    pub mode: Vec<Bank>
+}
+
+pub fn Pla.new() -> Pla {
+    let all_ram = Vec.new<Bank>()
+    all_ram.push(Bank.Ram)
+    all_ram.push(Bank.Ram)
+    all_ram.push(Bank.Ram)
+    all_ram.push(Bank.Ram)
+    all_ram.push(Bank.Ram)
+    all_ram.push(Bank.Ram)
+    all_ram.push(Bank.Ram)
+    let m31 = Vec.new<Bank>()
+    m31.push(Bank.Ram)
+    m31.push(Bank.Ram)
+    m31.push(Bank.Ram)
+    m31.push(Bank.Basic)
+    m31.push(Bank.Ram)
+    m31.push(Bank.Io)
+    m31.push(Bank.Kernal)
+    let m30_14 = Vec.new<Bank>()
+    m30_14.push(Bank.Ram)
+    m30_14.push(Bank.Ram)
+    m30_14.push(Bank.Ram)
+    m30_14.push(Bank.Ram)
+    m30_14.push(Bank.Ram)
+    m30_14.push(Bank.Io)
+    m30_14.push(Bank.Kernal)
+    let m29_13 = Vec.new<Bank>()
+    m29_13.push(Bank.Ram)
+    m29_13.push(Bank.Ram)
+    m29_13.push(Bank.Ram)
+    m29_13.push(Bank.Ram)
+    m29_13.push(Bank.Ram)
+    m29_13.push(Bank.Io)
+    m29_13.push(Bank.Ram)
+    let m27 = Vec.new<Bank>()
+    m27.push(Bank.Ram)
+    m27.push(Bank.Ram)
+    m27.push(Bank.Ram)
+    m27.push(Bank.Basic)
+    m27.push(Bank.Ram)
+    m27.push(Bank.Charset)
+    m27.push(Bank.Kernal)
+    let m26_10 = Vec.new<Bank>()
+    m26_10.push(Bank.Ram)
+    m26_10.push(Bank.Ram)
+    m26_10.push(Bank.Ram)
+    m26_10.push(Bank.Ram)
+    m26_10.push(Bank.Ram)
+    m26_10.push(Bank.Charset)
+    m26_10.push(Bank.Kernal)
+    let m25_9 = Vec.new<Bank>()
+    m25_9.push(Bank.Ram)
+    m25_9.push(Bank.Ram)
+    m25_9.push(Bank.Ram)
+    m25_9.push(Bank.Ram)
+    m25_9.push(Bank.Ram)
+    m25_9.push(Bank.Charset)
+    m25_9.push(Bank.Ram)
+    let m23_16 = Vec.new<Bank>()
+    m23_16.push(Bank.Ram)
+    m23_16.push(Bank.Disabled)
+    m23_16.push(Bank.RomL)
+    m23_16.push(Bank.Disabled)
+    m23_16.push(Bank.Disabled)
+    m23_16.push(Bank.Io)
+    m23_16.push(Bank.RomH)
+    let m15 = Vec.new<Bank>()
+    m15.push(Bank.Ram)
+    m15.push(Bank.Ram)
+    m15.push(Bank.RomL)
+    m15.push(Bank.Basic)
+    m15.push(Bank.Ram)
+    m15.push(Bank.Io)
+    m15.push(Bank.Kernal)
+    let m11 = Vec.new<Bank>()
+    m11.push(Bank.Ram)
+    m11.push(Bank.Ram)
+    m11.push(Bank.RomL)
+    m11.push(Bank.Basic)
+    m11.push(Bank.Ram)
+    m11.push(Bank.Charset)
+    m11.push(Bank.Kernal)
+    let m7 = Vec.new<Bank>()
+    m7.push(Bank.Ram)
+    m7.push(Bank.Ram)
+    m7.push(Bank.RomL)
+    m7.push(Bank.RomH)
+    m7.push(Bank.Ram)
+    m7.push(Bank.Io)
+    m7.push(Bank.Kernal)
+    let m6 = Vec.new<Bank>()
+    m6.push(Bank.Ram)
+    m6.push(Bank.Ram)
+    m6.push(Bank.Ram)
+    m6.push(Bank.RomH)
+    m6.push(Bank.Ram)
+    m6.push(Bank.Io)
+    m6.push(Bank.Kernal)
+    let m5 = Vec.new<Bank>()
+    m5.push(Bank.Ram)
+    m5.push(Bank.Ram)
+    m5.push(Bank.Ram)
+    m5.push(Bank.Ram)
+    m5.push(Bank.Ram)
+    m5.push(Bank.Io)
+    m5.push(Bank.Ram)
+    let m3 = Vec.new<Bank>()
+    m3.push(Bank.Ram)
+    m3.push(Bank.Ram)
+    m3.push(Bank.RomL)
+    m3.push(Bank.RomH)
+    m3.push(Bank.Ram)
+    m3.push(Bank.Charset)
+    m3.push(Bank.Kernal)
+    let m2 = Vec.new<Bank>()
+    m2.push(Bank.Ram)
+    m2.push(Bank.Ram)
+    m2.push(Bank.Ram)
+    m2.push(Bank.RomH)
+    m2.push(Bank.Ram)
+    m2.push(Bank.Charset)
+    m2.push(Bank.Kernal)
+    let m1: Vec<Bank> = all_ram.clone()
+    let m12: Vec<Bank> = all_ram.clone()
+    let modes = Vec.new<Vec<Bank>>()
+    modes.push(Pla.make_mode(m12))
+    modes.push(Pla.make_mode(m1))
+    modes.push(Pla.make_mode(m2))
+    modes.push(Pla.make_mode(m3))
+    modes.push(Pla.make_mode(m12))
+    modes.push(Pla.make_mode(m5))
+    modes.push(Pla.make_mode(m6))
+    modes.push(Pla.make_mode(m7))
+    modes.push(Pla.make_mode(m12))
+    modes.push(Pla.make_mode(m25_9))
+    modes.push(Pla.make_mode(m26_10))
+    modes.push(Pla.make_mode(m11))
+    modes.push(Pla.make_mode(m12))
+    modes.push(Pla.make_mode(m29_13))
+    modes.push(Pla.make_mode(m30_14))
+    modes.push(Pla.make_mode(m15))
+    for _ in 0..8 { modes.push(Pla.make_mode(m23_16)) }
+    modes.push(Pla.make_mode(all_ram))
+    modes.push(Pla.make_mode(m25_9))
+    modes.push(Pla.make_mode(m26_10))
+    modes.push(Pla.make_mode(m27))
+    modes.push(Pla.make_mode(all_ram))
+    modes.push(Pla.make_mode(m29_13))
+    modes.push(Pla.make_mode(m30_14))
+    modes.push(Pla.make_mode(m31))
+    Pla { modes: modes.clone(), mode: modes[0].clone() }
+}
+
+pub fn Pla.map(p: Pla, address: u16) -> Bank {
+    p.mode[(address >> 12).to_u64()]
+}
+
+pub fn Pla.switch_banks(mut p: Pla, mode: u8) {
+    p.mode = p.modes[mode.to_u64()].clone()
+}
+
+pub struct ExpansionPort {
+    pub cartridge: Option<Cartridge>
+    pub io_lines: u8
+}
+
+pub fn ExpansionPort.new() -> ExpansionPort {
+    ExpansionPort { cartridge: .None, io_lines: 0 }
+}
+
+pub fn ExpansionPort.reset(mut e: ExpansionPort) {
+    if e.cartridge.clone() is .Some(c) {
+        Cartridge.reset(mut c)
+        let cfg = Cartridge.io_config(c)
+        e.io_lines = (if cfg.0 { 0x10 } else { 0 }) | (if cfg.1 { 0x08 } else { 0 })
+    } else {
+        e.io_lines = 0x18
+    }
+}
+
+pub fn ExpansionPort.attach(mut e: ExpansionPort, cartridge: Cartridge) { e.cartridge = .Some(cartridge.clone()) }
+pub fn ExpansionPort.detach(mut e: ExpansionPort) { e.cartridge = .None }
+pub fn ExpansionPort.read(mut e: ExpansionPort, address: u16) -> Option<u8> {
+    if e.cartridge.clone() is .Some(c) { Cartridge.read(mut c, address) } else { .None }
+}
+pub fn ExpansionPort.peek(e: ExpansionPort, address: u16) -> Option<u8> {
+    if e.cartridge.clone() is .Some(c) { Cartridge.peek(c, address) } else { .None }
+}
+pub fn ExpansionPort.write(mut e: ExpansionPort, address: u16, value: u8) -> bool {
+    if e.cartridge.clone() is .Some(c) && Cartridge.write(mut c, address, value) {
+        let cfg = Cartridge.io_config(c)
+        e.io_lines = (if cfg.0 { 0x10 } else { 0 }) | (if cfg.1 { 0x08 } else { 0 })
+        true
+    } else {
+        false
+    }
+}
+
+pub struct Board {
+    pub basic: Rom
+    pub charset: Rom
+    pub color_ram: Ram
+    pub kernal: Rom
+    pub ram: Ram
+    pub cpu_port: IoPort
+    pub expansion_port: ExpansionPort
+    pub pla: Pla
+    pub cia_1: Cia
+    pub cia_2: Cia
+    pub sid: Sid
+    pub vic: Vic
+    pub datassette: Datassette
+    pub joystick_1: Joystick
+    pub joystick_2: Joystick
+    pub keyboard: Keyboard
+    pub ba: Pin
+    pub cia_1_flag: Pin
+    pub cia_2_flag: Pin
+    pub irq: IrqLine
+    pub nmi: IrqLine
+    pub cycles: u64
+    pub vsync: bool
+}
+
+pub fn Board.new(config: Config) -> Board {
+    let sid = Sid.new(config.model.sid_model)
+    Sid.set_sampling_parameters(mut sid, .Fast, config.model.cpu_freq, config.sound_sample_rate)
+    Sid.enable_filter(mut sid, config.sound_sid_filters)
+    Board {
+        basic: Rom.new_with_data(config.roms_basic.clone(), 0xa000),
+        charset: Rom.new_with_data(config.roms_charset.clone(), 0),
+        color_ram: Ram.new(config.model.color_ram),
+        kernal: Rom.new_with_data(config.roms_kernal.clone(), 0xe000),
+        ram: Ram.new(config.model.memory_size),
+        cpu_port: IoPort.new(0x00, 0xff),
+        expansion_port: ExpansionPort.new(),
+        pla: Pla.new(),
+        cia_1: Cia.new(.Cia1),
+        cia_2: Cia.new(.Cia2),
+        sid,
+        vic: Vic.new(config.model.vic_model, config.model.frame_width, config.model.frame_height),
+        datassette: Datassette.new(),
+        joystick_1: Joystick.new(),
+        joystick_2: Joystick.new(),
+        keyboard: Keyboard.new(),
+        ba: Pin.new_high(),
+        cia_1_flag: Pin.new_low(),
+        cia_2_flag: Pin.new_low(),
+        irq: IrqLine.new(),
+        nmi: IrqLine.new(),
+        cycles: 0,
+        vsync: false,
+    }
+}
+
+pub fn Board.reset(mut b: Board, hard: bool) {
+    b.cycles = 0
+    if hard { Ram.fill(mut b.color_ram, 0x00) }
+    IoPort.set_value(mut b.cpu_port, 0xff)
+    Board.switch_banks(mut b)
+    IrqLine.reset(mut b.irq)
+    IrqLine.reset(mut b.nmi)
+    Board.write(mut b, 0x0000, 0x2f)
+    Board.write(mut b, 0x0001, 0x1f)
+    Cia.reset(mut b.cia_1, mut b.cia_1_flag, mut b.irq)
+    Cia.reset(mut b.cia_2, mut b.cia_2_flag, mut b.nmi)
+    Sid.reset(mut b.sid, b.cycles)
+    Vic.reset(mut b.vic)
+    ExpansionPort.reset(mut b.expansion_port)
+    Board.switch_banks(mut b)
+    Datassette.reset(mut b.datassette, mut b.cpu_port)
+    Joystick.reset(mut b.joystick_1)
+    Joystick.reset(mut b.joystick_2)
+    Keyboard.reset(mut b.keyboard)
+    b.vsync = false
+}
+
+pub fn Board.load(mut b: Board, data: [u8], offset: u16) {
+    Ram.load(mut b.ram, data, offset)
+}
+
+pub fn Board.attach_cartridge(mut b: Board, cartridge: Cartridge) {
+    ExpansionPort.attach(mut b.expansion_port, cartridge)
+}
+pub fn Board.detach_cartridge(mut b: Board) { ExpansionPort.detach(mut b.expansion_port) }
+pub fn Board.attach_tape(mut b: Board, tape: TapTape) { Datassette.attach(mut b.datassette, tape) }
+pub fn Board.detach_tape(mut b: Board) { Datassette.detach(mut b.datassette, mut b.cpu_port) }
+pub fn Board.is_tape_playing(b: Board) -> bool { Datassette.is_playing(b.datassette, b.cpu_port) }
+pub fn Board.play_tape(mut b: Board) { Datassette.play(mut b.datassette, mut b.cpu_port) }
+pub fn Board.stop_tape(mut b: Board) { Datassette.stop(mut b.datassette, mut b.cpu_port) }
+
+pub fn Board.tick(mut b: Board) {
+    let port_a = IoPort.get_value(b.cia_2.port_a)
+    let bank: u16 = (((0xff ^ port_a) & 0x03).to_u16()) << 14
+    let bus = VicBus { ram: std.Vec.view_linear(b.ram.data), charset: std.Vec.view_linear(b.charset.data), color_ram: std.Vec.view_linear(b.color_ram.data), bank, ba: b.ba, irq: b.irq }
+    let frame_done = Vic.clock(mut b.vic, mut bus)
+    b.ba = bus.ba
+    b.irq = bus.irq
+    if frame_done { b.vsync = true }
+    Cia.clock(mut b.cia_1, mut b.cia_1_flag, mut b.irq)
+    Cia.clock(mut b.cia_2, mut b.cia_2_flag, mut b.nmi)
+    Datassette.clock(mut b.datassette, mut b.cpu_port, mut b.cia_1_flag)
+    b.cycles = b.cycles.wrapping_add(1)
+}
+
+pub fn Board.process_vsync(mut b: Board) {
+    Sid.process_vsync(mut b.sid, b.cycles)
+    Cia.process_vsync(mut b.cia_1)
+    Cia.process_vsync(mut b.cia_2)
+}
+
+pub fn Board.begin_run(mut b: Board) {
+    b.vsync = false
+    Sid.clear_samples(mut b.sid)
+}
+
+pub fn Board.read(mut b: Board, address: u16) -> u8 {
+    if address == 0x0000 { return IoPort.get_direction(b.cpu_port) }
+    if address == 0x0001 { return IoPort.get_value(b.cpu_port) & 0x3f }
+    match Pla.map(b.pla, address) {
+        .Ram => Ram.read(b.ram, address)
+        .Basic => Rom.read(b.basic, address)
+        .Charset => Rom.read(b.charset, address - 0xd000)
+        .Kernal => Rom.read(b.kernal, address)
+        .RomL | .RomH => {
+            if ExpansionPort.read(mut b.expansion_port, address) is .Some(v) { v } else { Ram.read(b.ram, address) }
+        }
+        .Io => Board.read_io(mut b, address)
+        .Disabled => 0
+    }
+}
+
+pub fn Board.read_io(mut b: Board, address: u16) -> u8 {
+    match address {
+        _ if address >= 0xd000 && address <= 0xd3ff => Vic.read(mut b.vic, (address & 0x003f).to_u8())
+        _ if address >= 0xd400 && address <= 0xd7ff => Sid.read(mut b.sid, (address & 0x001f).to_u8(), b.cycles)
+        _ if address >= 0xd800 && address <= 0xdbff => Ram.read(b.color_ram, (address - 0xd800))
+        _ if address >= 0xdc00 && address <= 0xdcff => Board.read_cia_1(mut b, (address & 0x000f).to_u8())
+        _ if address >= 0xdd00 && address <= 0xddff => Board.read_cia_2(mut b, (address & 0x000f).to_u8())
+        _ if address >= 0xde00 && address <= 0xdfff => if ExpansionPort.read(mut b.expansion_port, address) is .Some(v) { v } else { 0 }
+        _ => 0
+    }
+}
+
+pub fn Board.read_cia_1(mut b: Board, reg: u8) -> u8 {
+    let input = Board.cia_1_input(b)
+    let value = Cia.read(mut b.cia_1, reg, input.0, input.1, mut b.cia_1_flag, mut b.irq)
+    value & Board.joystick_lines(b, reg)
+}
+
+pub fn Board.read_cia_2(mut b: Board, reg: u8) -> u8 {
+    Cia.read(mut b.cia_2, reg, 0xff, 0xff, mut b.cia_2_flag, mut b.nmi)
+}
+
+pub fn Board.write(mut b: Board, address: u16, value: u8) {
+    if address == 0x0000 {
+        IoPort.set_direction(mut b.cpu_port, value)
+        Board.switch_banks(mut b)
+    } else if address == 0x0001 {
+        IoPort.set_value(mut b.cpu_port, value)
+        Board.switch_banks(mut b)
+    }
+    match Pla.map(b.pla, address) {
+        .Ram | .Basic | .Charset | .Kernal | .RomL | .RomH => Ram.write(mut b.ram, address, value)
+        .Io => Board.write_io(mut b, address, value)
+        .Disabled => ()
+    }
+}
+
+pub fn Board.write_io(mut b: Board, address: u16, value: u8) {
+    match address {
+        _ if address >= 0xd000 && address <= 0xd3ff => Vic.write(mut b.vic, (address & 0x003f).to_u8(), value, mut b.irq)
+        _ if address >= 0xd400 && address <= 0xd7ff => Sid.write(mut b.sid, (address & 0x001f).to_u8(), value, b.cycles)
+        _ if address >= 0xd800 && address <= 0xdbff => Ram.write(mut b.color_ram, (address - 0xd800), value)
+        _ if address >= 0xdc00 && address <= 0xdcff => Cia.write(mut b.cia_1, (address & 0x000f).to_u8(), value)
+        _ if address >= 0xdd00 && address <= 0xddff => Cia.write(mut b.cia_2, (address & 0x000f).to_u8(), value)
+        _ if address >= 0xde00 && address <= 0xdfff => {
+            if ExpansionPort.write(mut b.expansion_port, address, value) {
+                Board.switch_banks(mut b)
+            }
+        }
+        _ => ()
+    }
+}
+
+pub fn Board.peek(b: Board, address: u16) -> u8 {
+    if address == 0x0000 { return IoPort.get_direction(b.cpu_port) }
+    if address == 0x0001 { return IoPort.get_value(b.cpu_port) & 0x3f }
+    match Pla.map(b.pla, address) {
+        .Ram => Ram.read(b.ram, address)
+        .Basic => Rom.read(b.basic, address)
+        .Charset => Rom.read(b.charset, address - 0xd000)
+        .Kernal => Rom.read(b.kernal, address)
+        .RomL | .RomH => if ExpansionPort.peek(b.expansion_port, address) is .Some(v) { v } else { Ram.read(b.ram, address) }
+        .Io => Board.peek_io(b, address)
+        .Disabled => 0
+    }
+}
+
+pub fn Board.peek_io(b: Board, address: u16) -> u8 {
+    match address {
+        _ if address >= 0xd000 && address <= 0xd3ff => Vic.peek(b.vic, (address & 0x003f).to_u8())
+        _ if address >= 0xd400 && address <= 0xd7ff => Sid.peek(b.sid, (address & 0x001f).to_u8())
+        _ if address >= 0xd800 && address <= 0xdbff => Ram.read(b.color_ram, (address - 0xd800))
+        _ if address >= 0xdc00 && address <= 0xdcff => {
+            let reg = (address & 0x000f).to_u8()
+            let input = Board.cia_1_input(b)
+            Cia.peek(b.cia_1, reg, input.0, input.1) & Board.joystick_lines(b, reg)
+        }
+        _ if address >= 0xdd00 && address <= 0xddff => Cia.peek(b.cia_2, (address & 0x000f).to_u8(), 0xff, 0xff)
+        _ if address >= 0xde00 && address <= 0xdfff => if ExpansionPort.peek(b.expansion_port, address) is .Some(v) { v } else { 0 }
+        _ => 0
+    }
+}
+
+pub fn Board.switch_banks(mut b: Board) {
+    let mode = (IoPort.get_value(b.cpu_port) & 0x07) | (b.expansion_port.io_lines & 0x18)
+    Pla.switch_banks(mut b.pla, mode)
+}
+
+pub fn Board.cia_1_input(b: Board) -> (u8, u8) {
+    (Keyboard.scan_port_a(b.keyboard, IoPort.get_value(b.cia_1.port_b)), Keyboard.scan_port_b(b.keyboard, IoPort.get_value(b.cia_1.port_a)))
+}
+
+pub fn Board.joystick_lines(b: Board, reg: u8) -> u8 {
+    match reg {
+        0x00 => Joystick.port_lines(b.joystick_2)
+        0x01 => Joystick.port_lines(b.joystick_1)
+        _ => 0xff
+    }
+}
+
+pub fn Board.rdy(b: Board) -> bool { Pin.is_high(b.ba) }
+pub fn Board.irq(b: Board) -> bool { IrqLine.is_low(b.irq) }
+pub fn Board.nmi(b: Board) -> bool { IrqLine.is_low(b.nmi) }
+pub fn Board.ack_nmi(mut b: Board) { IrqLine.reset(mut b.nmi) }

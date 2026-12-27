@@ -1,0 +1,110 @@
+namespace copper64
+
+test "loader prg offset and data" {
+    let bytes = Vec.new<u8>()
+    bytes.push(0x00)
+    bytes.push(0x08)
+    bytes.push(0xa9)
+    bytes.push(0x01)
+    let m = load_prg(bytes)?
+    assert media_offset(m) is .Some(0x0800)
+    assert media_data(m).len() == 2
+    assert media_data(m)[0] == 0xa9
+    assert autostart_method(m) is .Run
+}
+
+test "loader bin defaults offset 1024" {
+    let bytes = Vec.new<u8>()
+    bytes.push(0xd8)
+    let m = load_media(bytes, "bin")?
+    assert media_offset(m) is .Some(1024)
+    assert autostart_method(m) is .Jump
+}
+
+test "loader p00 header" {
+    let bytes = Vec.new<u8>()
+    for i in 0.."C64File".len() { bytes.push("C64File".byte(i)) }
+    bytes.push(0)
+    for _ in 0..16 { bytes.push(0) }
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0x34)
+    bytes.push(0x12)
+    bytes.push(0xea)
+    let m = load_p00(bytes)?
+    assert media_offset(m) is .Some(0x1234)
+    assert media_data(m)[0] == 0xea
+}
+
+test "loader tap header" {
+    let bytes = Vec.new<u8>()
+    for i in 0.."C64-TAPE-RAW".len() { bytes.push("C64-TAPE-RAW".byte(i)) }
+    bytes.push(1)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(2)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0x11)
+    bytes.push(0x22)
+    let m = load_tap(bytes)?
+    assert autostart_method(m) is .Run
+    assert media_data(m).len() == 2
+}
+
+test "loader unknown ext fails" {
+    let bytes = Vec.new<u8>()
+    bytes.push(1)
+    let ok = try { load_media(bytes, "xyz")?; true } catch { std.Malformed { .. } => false }
+    assert !ok
+}
+
+test "loader path_ext" {
+    assert path_ext("game.prg") == "prg"
+    assert path_ext("a/b.P00") == "P00"
+    assert path_ext("noext") == ""
+}
+
+test "loader crt one chip" {
+    let bytes = Vec.new<u8>()
+    for i in 0.."C64 CARTRIDGE   ".len() { bytes.push("C64 CARTRIDGE   ".byte(i)) }
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(64)
+    bytes.push(0)
+    bytes.push(1)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0)
+    for _ in 0..6 { bytes.push(0) }
+    for _ in 0..32 { bytes.push(0) }
+    for i in 0.."CHIP".len() { bytes.push("CHIP".byte(i)) }
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(18)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(0x80)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(2)
+    bytes.push(0xaa)
+    bytes.push(0xbb)
+    let m = load_crt(bytes)?
+    if m is .Cartridge { cart } {
+        assert cart.version == 1
+        assert cart.chips.len() == 1
+        assert cart.chips[0].offset == 0x8000
+        assert cart.chips[0].data.len() == 2
+        assert cart.chips[0].data[0] == 0xaa
+    } else {
+        assert false
+    }
+}

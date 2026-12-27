@@ -1,0 +1,225 @@
+namespace copper64
+
+// Port of crates/loader/src/{lib,prg,p00,bin,tap,crt}.rs.
+// Rust reads `dyn Read`; Blood takes whole-file `Vec<u8>` (see NOTES.md).
+
+@derive(Copy, Eq)
+pub enum Format { Bin, Crt, P00, Prg, Tap }
+
+@derive(Copy, Eq)
+pub enum LoaderAutostartMethod { Boot, Jump, Run }
+
+@derive(Copy, Eq)
+pub enum ChipType { Rom, Ram, FlashRom }
+
+pub struct Chip {
+    pub chip_type: ChipType
+    pub bank_number: u8
+    pub offset: u16
+    pub size: u16
+    pub data: Vec<u8>
+}
+
+pub struct LoaderCartridge {
+    pub version: u16
+    pub hw_type: u8
+    pub exrom: bool
+    pub game: bool
+    pub chips: Vec<Chip>
+}
+
+pub enum Media {
+    Program { data: Vec<u8>, offset: u16 }
+    Binary { data: Vec<u8>, offset: u16 }
+    Cartridge { cart: LoaderCartridge }
+    Tape { version: u8, data: Vec<u8> }
+}
+
+priv fn malformed() -> std.Malformed { std.Malformed { at: 0 } }
+
+priv fn u16_le(b: Vec<u8>, at: u64) -> u16 {
+    (b[at].to_u16()) | ((b[at + 1].to_u16()) << 8)
+}
+
+priv fn u16_be(b: Vec<u8>, at: u64) -> u16 {
+    ((b[at].to_u16()) << 8) | (b[at + 1].to_u16())
+}
+
+priv fn u32_be(b: Vec<u8>, at: u64) -> u32 {
+    ((b[at].to_u32()) << 24) | ((b[at + 1].to_u32()) << 16) | ((b[at + 2].to_u32()) << 8) | (b[at + 3].to_u32())
+}
+
+priv fn u32_le(b: Vec<u8>, at: u64) -> u32 {
+    (b[at].to_u32()) | ((b[at + 1].to_u32()) << 8) | ((b[at + 2].to_u32()) << 16) | ((b[at + 3].to_u32()) << 24)
+}
+
+priv fn slice(b: Vec<u8>, at: u64, n: u64) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    for i in 0..n {
+        v.push(b[at + i])
+    }
+    v
+}
+
+priv fn sig_eq(b: Vec<u8>, at: u64, sig: str) -> bool {
+    if b.len() < at + sig.len() {
+        return false
+    }
+    for i in 0..sig.len() {
+        if b[at + i] != sig.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn format_from_ext(ext: str) -> Option<Format> {
+    match ext {
+        "bin" => .Some(.Bin)
+        "crt" => .Some(.Crt)
+        "p00" => .Some(.P00)
+        "P00" => .Some(.P00)
+        "prg" => .Some(.Prg)
+        "tap" => .Some(.Tap)
+        _ => .None
+    }
+}
+
+pub fn load_prg(bytes: Vec<u8>) -> Media fails { std.Malformed } {
+    if bytes.len() < 2 {
+        fail malformed()
+    }
+    .Program { data: slice(bytes, 2, bytes.len() - 2), offset: u16_le(bytes, 0) }
+}
+
+pub fn load_bin(bytes: Vec<u8>, offset: u16) -> Media {
+    .Binary { data: bytes.clone(), offset }
+}
+
+pub fn load_p00(bytes: Vec<u8>) -> Media fails { std.Malformed } {
+    if bytes.len() < 28 || !sig_eq(bytes, 0, "C64File") {
+        fail malformed()
+    }
+    .Program { data: slice(bytes, 28, bytes.len() - 28), offset: u16_le(bytes, 26) }
+}
+
+pub fn load_tap(bytes: Vec<u8>) -> Media fails { std.Malformed } {
+    if bytes.len() < 20 || !sig_eq(bytes, 0, "C64-TAPE-RAW") {
+        fail malformed()
+    }
+    let size = u32_le(bytes, 16)
+    if bytes.len() < 20 + size.to_u64() {
+        fail malformed()
+    }
+    .Tape { version: bytes[12], data: slice(bytes, 20, size.to_u64()) }
+}
+
+pub fn load_crt(bytes: Vec<u8>) -> Media fails { std.Malformed } {
+    if bytes.len() < 64 || !sig_eq(bytes, 0, "C64 CARTRIDGE   ") {
+        fail malformed()
+    }
+    let header_length = u32_be(bytes, 16)
+    if header_length < 64 {
+        fail malformed()
+    }
+    let cart = LoaderCartridge {
+        version: u16_be(bytes, 20),
+        hw_type: (u16_be(bytes, 22) & 0xff).to_u8(),
+        exrom: bytes[24] != 0,
+        game: bytes[25] != 0,
+        chips: Vec.new<Chip>(),
+    }
+    let pos = header_length.to_u64()
+    while pos + 4 <= bytes.len() {
+        if !sig_eq(bytes, pos, "CHIP") {
+            fail malformed()
+        }
+        if pos + 16 > bytes.len() {
+            fail malformed()
+        }
+        let length = u32_be(bytes, pos + 4)
+        if length < 16 {
+            fail malformed()
+        }
+        let chip_type = match u16_be(bytes, pos + 8) {
+            0 => ChipType.Rom
+            1 => ChipType.Ram
+            2 => ChipType.FlashRom
+            _ => fail malformed()
+        }
+        let data_len = (length - 16).to_u64()
+        if pos + 16 + data_len > bytes.len() {
+            fail malformed()
+        }
+        cart.chips.push(Chip {
+            chip_type,
+            bank_number: (u16_be(bytes, pos + 10) & 0xff).to_u8(),
+            offset: u16_be(bytes, pos + 12),
+            size: u16_be(bytes, pos + 14),
+            data: slice(bytes, pos + 16, data_len),
+        })
+        pos = pos + 16 + data_len
+    }
+    .Cartridge { cart }
+}
+
+pub fn load_media(bytes: Vec<u8>, ext: str) -> Media fails { std.Malformed } {
+    match format_from_ext(ext) {
+        .Some(.Bin) => load_bin(bytes, 1024)
+        .Some(.Prg) => load_prg(bytes)?
+        .Some(.P00) => load_p00(bytes)?
+        .Some(.Tap) => load_tap(bytes)?
+        .Some(.Crt) => load_crt(bytes)?
+        .None => fail malformed()
+    }
+}
+
+pub fn autostart_method(m: Media) -> LoaderAutostartMethod {
+    match m {
+        .Program { .. } => .Run
+        .Tape { .. } => .Run
+        .Binary { .. } => .Jump
+        .Cartridge { .. } => .Boot
+    }
+}
+
+pub fn media_offset(m: Media) -> Option<u16> {
+    match m {
+        .Program { offset, .. } => .Some(offset)
+        .Binary { offset, .. } => .Some(offset)
+        _ => .None
+    }
+}
+
+pub fn media_data(m: Media) -> Vec<u8> {
+    match m {
+        .Program { data, .. } => data.clone()
+        .Binary { data, .. } => data.clone()
+        .Tape { data, .. } => data.clone()
+        .Cartridge { .. } => Vec.new<u8>()
+    }
+}
+
+pub fn path_ext(path: str) -> str {
+    let dot: u64 = 0
+    let found: bool = false
+    for i in 0..path.len() {
+        if path.byte(i) == 47 {
+            dot = 0
+            found = false
+        } else if path.byte(i) == 46 {
+            dot = i
+            found = true
+        }
+    }
+    if found {
+        path[dot + 1..path.len()]
+    } else {
+        ""
+    }
+}
+
+pub fn load_file(path: str) -> Media needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Fs.read(path)?
+    load_media(bytes, path_ext(path))?
+}

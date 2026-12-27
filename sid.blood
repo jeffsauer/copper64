@@ -150,9 +150,14 @@ pub fn Sid.process_vsync(mut s: Sid, now: u64) {
 
 @overflow(wrap)
 priv fn Sid.clock_delta(mut s: Sid, delta: u32) {
+    // One sample per chunk of CPU cycles matching the sample rate
+    // (1022727 / 44100 ≈ 23 cycles/sample); 8192 would give ~2 samples
+    // per frame, i.e. silence.
+    let chunk: u32 = s.clock_freq / s.sample_freq
+    let step_size: u32 = if chunk > 0 { chunk } else { 1 }
     let remaining: u32 = delta
     while remaining > 0 {
-        let step = if remaining > 8192 { 8192 } else { remaining }
+        let step = if remaining > step_size { step_size } else { remaining }
         Sid.step(mut s, step)
         remaining = remaining - step
     }

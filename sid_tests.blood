@@ -7,10 +7,11 @@ test "sid triangle voice produces samples" {
     Sid.write(mut sid, 0x04, 0x21, 0)
     Sid.write(mut sid, 0x05, 0xf0, 0)
     Sid.write(mut sid, 0x06, 0x00, 0)
+    // 985248 / 44100 = 22 cycles per sample: 441 cycles -> 21 samples.
     Sid.process_vsync(mut sid, 441)
-    assert Sid.samples(sid).len() == 1
+    assert Sid.samples(sid).len() == 21
     Sid.process_vsync(mut sid, 882)
-    assert Sid.samples(sid).len() == 2
+    assert Sid.samples(sid).len() == 42
 }
 
 test "sid gate off releases envelope" {

@@ -121,6 +121,25 @@ test "diag txt load only does not autostart" {
     }
 }
 
+test "diag sid samples per frame" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert_file("examples/sidsound.txt")?)?
+    for _ in 0..300 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    // One frame of SID output at 44100 Hz must be ~739 samples, not ~2.
+    let _ = C64.run_frame(mut session.c64)?
+    let samples = C64.samples(session.c64)
+    assert samples.len() > 500
+    let nonzero: u64 = 0
+    for sample in samples {
+        if sample != 0 { nonzero = nonzero + 1 }
+    }
+    assert nonzero > 100
+    }
+}
+
 test "diag txt list shows program" {
     provide { std.sys.Host } {
     let session = diag_session()?

@@ -70,7 +70,21 @@ pub fn C64.reset(mut c: C64, hard: bool) {
 pub fn C64.read(mut c: C64, address: u16) -> u8 { Board.read(mut c.board, address) }
 pub fn C64.peek(c: C64, address: u16) -> u8 { Board.peek(c.board, address) }
 pub fn C64.write(mut c: C64, address: u16, value: u8) { Board.write(mut c.board, address, value) }
-pub fn C64.load(mut c: C64, data: [u8], offset: u16) { Board.load(mut c.board, data, offset) }
+pub fn C64.load(mut c: C64, data: [u8], offset: u16) {
+    Board.load(mut c.board, data, offset)
+    // BASIC's SETMUG ($A2B9), called on LOAD: point the start/end of
+    // variables ($2F/$30, $31/$32) just past the program, or the first
+    // variable overwrites the first line's link/number.
+    let end = (offset.to_u64() + data.len()).to_u16()
+    // $2D/$2E too: cold start ($A66B) copies it into $2F/$30 and $31/$32
+    // after the autostart mount, so it must already be the end address.
+    Board.write(mut c.board, 0x002d, (end & 0xff).to_u8())
+    Board.write(mut c.board, 0x002e, ((end >> 8) & 0xff).to_u8())
+    Board.write(mut c.board, 0x002f, (end & 0xff).to_u8())
+    Board.write(mut c.board, 0x0030, ((end >> 8) & 0xff).to_u8())
+    Board.write(mut c.board, 0x0031, (end & 0xff).to_u8())
+    Board.write(mut c.board, 0x0032, ((end >> 8) & 0xff).to_u8())
+}
 pub fn C64.cycles(c: C64) -> u64 { c.board.cycles }
 pub fn C64.frame(c: C64) -> Vec<u8> { Vic.frame(c.board.vic) }
 pub fn C64.samples(c: C64) -> Vec<i16> { Sid.samples(c.board.sid) }

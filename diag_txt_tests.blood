@@ -51,6 +51,46 @@ test "diag txt helloworld loops" {
     }
 }
 
+test "diag txt plasma loops" {
+    provide { std.sys.Host } {
+    let prg = petcat_convert_file("examples/plasma.txt")?
+    let session = diag_session()?
+    Session.open_prg(mut session, prg)?
+    for _ in 0..800 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    // Program bytes intact (variables live past $08A0, not at $0803).
+    for i in 0..159 {
+        assert Board.peek(session.c64.board, (0x0801 + i).to_u16()) == prg[i + 2]
+    }
+    // Row 1 and row 2 fully printed, no ?UNDEF'D error on screen.
+    for c in 0..40 {
+        assert Board.peek(session.c64.board, (0x0400 + 40 + c).to_u16()) != 32
+        assert Board.peek(session.c64.board, (0x0400 + 80 + c).to_u16()) != 32
+    }
+    assert !screen_has(session, [63, 21, 14])
+    }
+}
+
+test "diag txt plasma list" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert_file("examples/plasma.txt")?)?
+    for _ in 0..200 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    for _ in 0..20 {
+        Keyboard.enqueue_event(mut session.c64.board.keyboard, KeyEvent.new(.RunStop))
+    }
+    Keyboard.enqueue(mut session.c64.board.keyboard, "LIST\n")
+    for _ in 0..600 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    assert screen_has(session, [49, 48, 32, 16, 18, 9, 14, 20])
+    assert screen_has(session, [56, 48, 32, 7, 15, 20, 15])
+    }
+}
+
 test "diag txt list shows program" {
     provide { std.sys.Host } {
     let session = diag_session()?

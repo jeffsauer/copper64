@@ -4,7 +4,7 @@ namespace copper64
 // Rust reads `dyn Read`; Blood takes whole-file `Vec<u8>` (see NOTES.md).
 
 @derive(Copy, Eq)
-pub enum Format { Bin, Crt, P00, Prg, Tap }
+pub enum Format { Bin, Crt, P00, Prg, Tap, Txt }
 
 @derive(Copy, Eq)
 pub enum LoaderAutostartMethod { Boot, Jump, Run }
@@ -81,6 +81,7 @@ pub fn format_from_ext(ext: str) -> Option<Format> {
         "P00" => .Some(.P00)
         "prg" => .Some(.Prg)
         "tap" => .Some(.Tap)
+        "txt" => .Some(.Txt)
         _ => .None
     }
 }
@@ -169,6 +170,7 @@ pub fn load_media(bytes: Vec<u8>, ext: str) -> Media fails { std.Malformed } {
         .Some(.Prg) => load_prg(bytes)?
         .Some(.P00) => load_p00(bytes)?
         .Some(.Tap) => load_tap(bytes)?
+        .Some(.Txt) => load_prg(petcat_convert(std.text.from_utf8_lossy(bytes.clone())))?
         .Some(.Crt) => load_crt(bytes)?
         .None => fail malformed()
     }

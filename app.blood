@@ -152,6 +152,17 @@ pub fn Session.open_prg(mut s: Session, bytes: Vec<u8>) -> bool fails { std.Malf
     true
 }
 
+// Load a .prg into memory without autostarting: the user types LIST/RUN.
+// The mount is deferred to the autostart hook (pc == $A65C) because cold
+// start zeroes the first line's link, which would destroy a pre-loaded PRG.
+pub fn Session.load_prg(mut s: Session, bytes: Vec<u8>) -> bool fails { std.Malformed } {
+    let media = load_prg(bytes)?
+    if media is .Program { data, offset } {
+        AutostartMethod.execute(mut .Run { autostart: Autostart.new(.Load, .Program { data, offset }) }, mut s.c64)
+    }
+    true
+}
+
 pub fn Session.open_image(mut s: Session, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let media = load_file(path)?
     match media {

@@ -10,7 +10,7 @@ pub enum EngineMedia {
 }
 
 @derive(Copy, Eq)
-pub enum AutostartMode { Run }
+pub enum AutostartMode { Run, Load }
 
 pub struct Autostart {
     pub mode: AutostartMode
@@ -23,7 +23,7 @@ pub fn Autostart.new(mode: AutostartMode, media: EngineMedia) -> Autostart {
 
 pub fn Autostart.execute(mut a: Autostart, mut c64: C64) {
     C64.mount(mut c64, a.media)
-    Keyboard.enqueue(mut c64.board.keyboard, "RUN\n")
+    if a.mode is .Run { Keyboard.enqueue(mut c64.board.keyboard, "RUN\n") }
 }
 
 pub enum AutostartMethod {

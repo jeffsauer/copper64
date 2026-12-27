@@ -115,8 +115,9 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
             Session.open_image(mut session, image)?
         }
         if txt_path != "" {
-            // Embedded petcat: .txt source -> tokenized .prg -> load + autostart.
-            Session.open_prg(mut session, petcat_convert_file(txt_path)?)?
+            // Embedded petcat: .txt source -> tokenized .prg -> load only;
+            // the user types LIST or RUN. (Positional .txt images autostart.)
+            Session.load_prg(mut session, petcat_convert_file(txt_path)?)?
         }
         if console {
             while session.state is .Running {

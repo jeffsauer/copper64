@@ -119,7 +119,7 @@ priv fn gui_draw(s: GuiState, mut v: ui.View<GuiMsg>) {
     }
 }
 
-priv fn gui_on(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> ui.Cmds<GuiMsg> needs { std.sys.Clock, AudioOut, std.sys.Fs } {
+priv fn gui_on(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> ui.Cmds<GuiMsg> needs { std.sys.Clock, AudioOut } {
     match msg {
         .Tick => {
             // Run frames to track wall time at PAL 50 Hz (20 ms/frame), so
@@ -186,7 +186,7 @@ priv fn gui_on(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) ->
     move cmds
 }
 
-pub fn gui_main(c64: C64) -> u8 needs { ui.WindowHost, std.sys.Clock, AudioOut, std.sys.Fs } {
+pub fn gui_main(c64: C64) -> u8 needs { ui.WindowHost, std.sys.Clock, AudioOut } {
     let state = GuiState.new(c64)
     // ui.run has no initial-cmds hook, so run frames up front: the first
     // paint already shows the machine past KERNAL reset (needs ~110+

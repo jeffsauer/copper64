@@ -47,6 +47,7 @@ ARGS:
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
+        provide { AudioOut } {
         provide { ui.WindowHost } {
         let args = std.os.args()
         let image: str = ""
@@ -126,6 +127,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
             0
         } else {
             gui_main(session.c64)
+        }
         }
         }
     }

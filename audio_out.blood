@@ -1,0 +1,8 @@
+namespace copper64
+
+// FFI to libpulse-simple (audio.c): one pa_simple stream, S16LE mono.
+extern service AudioOut {
+    fn audio_open(rate: i32) -> u64 = "audio_open"
+    fn audio_write(handle: u64, data: [u8], n: u64) -> i32 = "audio_write"
+    fn audio_close(handle: u64) = "audio_close"
+}

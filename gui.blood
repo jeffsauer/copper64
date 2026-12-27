@@ -24,9 +24,10 @@ pub struct GuiState {
     pub crop_y: u64
     pub next_frame_at_ns: u64
     pub frame_ns: u64
+    pub audio_handle: u64
 }
 
-pub fn GuiState.new(c64: C64) -> GuiState {
+pub fn GuiState.new(c64: C64) -> GuiState needs { AudioOut } {
     let model = c64.config.model
     // One frame of emulated time in wall-clock ns, from the model's CPU
     // clock and cycles per frame: PAL 19656 cycles at 985248 Hz =
@@ -37,7 +38,7 @@ pub fn GuiState.new(c64: C64) -> GuiState {
     // Text resolution is 40x25 (320x200 px at 8px per cell) in both models:
     // the VIC display area is framebuffer x 124..444, y 51..251 (BorderUnit
     // thresholds), regardless of PAL/NTSC.
-    GuiState { c64: c64.clone(), sound: SoundBuffer.new(8192), audio: AudioRenderer.new(), width: 320, height: 200, frame_width: model.frame_width, crop_x: 124, crop_y: 51, next_frame_at_ns: 0, frame_ns }
+    GuiState { c64: c64.clone(), sound: SoundBuffer.new(8192), audio: AudioRenderer.new(), width: 320, height: 200, frame_width: model.frame_width, crop_x: 124, crop_y: 51, next_frame_at_ns: 0, frame_ns, audio_handle: AudioOut.audio_open(44100) }
 }
 
 pub fn c64_palette(index: u8) -> ui.Color {
@@ -118,7 +119,7 @@ priv fn gui_draw(s: GuiState, mut v: ui.View<GuiMsg>) {
     }
 }
 
-priv fn gui_on(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> ui.Cmds<GuiMsg> needs { std.sys.Clock } {
+priv fn gui_on(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> ui.Cmds<GuiMsg> needs { std.sys.Clock, AudioOut } {
     match msg {
         .Tick => {
             // Run frames to track wall time at PAL 50 Hz (20 ms/frame), so
@@ -131,7 +132,15 @@ priv fn gui_on(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) ->
                 if std.sys.Clock.wall().ns.to_u64() < s.next_frame_at_ns { break }
                 let _ = try { C64.run_frame(mut s.c64)? } catch { std.Malformed { .. } => .Frame }
                 SoundBuffer.push(mut s.sound, C64.samples(s.c64))
-                let _ = SoundBuffer.drain(mut s.sound)
+                let drained = SoundBuffer.drain(mut s.sound)
+                if s.audio_handle != 0 && drained.len() > 0 {
+                    let bytes = Vec.new<u8>()
+                    for sample in drained {
+                        bytes.push((sample & 0xff).to_u8())
+                        bytes.push(((sample >> 8) & 0xff).to_u8())
+                    }
+                    AudioOut.audio_write(s.audio_handle, bytes, bytes.len())
+                }
                 s.next_frame_at_ns = s.next_frame_at_ns + s.frame_ns
             }
             ui.Cmds.focus(mut cmds, ui.key("root").child("screen"))
@@ -177,7 +186,7 @@ priv fn gui_on(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) ->
     move cmds
 }
 
-pub fn gui_main(c64: C64) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+pub fn gui_main(c64: C64) -> u8 needs { ui.WindowHost, std.sys.Clock, AudioOut } {
     let state = GuiState.new(c64)
     // ui.run has no initial-cmds hook, so run frames up front: the first
     // paint already shows the machine past KERNAL reset (needs ~110+

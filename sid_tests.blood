@@ -7,11 +7,12 @@ test "sid triangle voice produces samples" {
     Sid.write(mut sid, 0x04, 0x21, 0)
     Sid.write(mut sid, 0x05, 0xf0, 0)
     Sid.write(mut sid, 0x06, 0x00, 0)
-    // 985248 / 44100 = 22 cycles per sample: 441 cycles -> 21 samples.
+    // Fractional phase accumulator: 985248 / 44100 = 22.35 cycles per
+    // sample, so 441 cycles -> 19 samples (not 21 from integer chunk 22).
     Sid.process_vsync(mut sid, 441)
-    assert Sid.samples(sid).len() == 21
+    assert Sid.samples(sid).len() == 19
     Sid.process_vsync(mut sid, 882)
-    assert Sid.samples(sid).len() == 42
+    assert Sid.samples(sid).len() == 39
 }
 
 test "sid gate off releases envelope" {

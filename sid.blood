@@ -40,6 +40,7 @@ pub struct Sid {
     pub sample_freq: u32
     pub sampling_method: SamplingMethod
     pub cycles: u64
+    pub sample_phase: u64
     pub samples: Vec<i16>
     pub filter_state: i32
 }
@@ -59,6 +60,7 @@ pub fn Sid.new(model: SidModel) -> Sid {
         sample_freq: 44100,
         sampling_method: .ResampleFast,
         cycles: 0,
+        sample_phase: 0,
         samples: Vec.new<i16>(),
         filter_state: 0,
     }
@@ -150,17 +152,22 @@ pub fn Sid.process_vsync(mut s: Sid, now: u64) {
 
 @overflow(wrap)
 priv fn Sid.clock_delta(mut s: Sid, delta: u32) {
-    // One sample per chunk of CPU cycles matching the sample rate
-    // (1022727 / 44100 ≈ 23 cycles/sample); 8192 would give ~2 samples
-    // per frame, i.e. silence.
-    let chunk: u32 = s.clock_freq / s.sample_freq
-    let step_size: u32 = if chunk > 0 { chunk } else { 1 }
-    let remaining: u32 = delta
-    while remaining > 0 {
-        let step = if remaining > step_size { step_size } else { remaining }
+    // One sample per 23.20 CPU cycles (1022727 / 44100), via a fractional
+    // phase accumulator (VICE/resid style): integer chunk = clock_freq /
+    // sample_freq = 23 generated 744 samples/frame = 44,513 Hz, 413
+    // samples/s faster than the 44,100 Hz sink, so the PulseAudio buffer
+    // grew without bound and pa_simple_write eventually blocked forever.
+    // sample_phase is in 1/256-cycle units since the last sample; a sample
+    // is generated once it reaches clock_freq * 256 / sample_freq units,
+    // stepping 23 or 24 cycles so the long-term rate is exact.
+    let threshold: u64 = (s.clock_freq.to_u64() << 8) / s.sample_freq.to_u64()
+    let phase: u64 = s.sample_phase + (delta.to_u64() << 8)
+    while phase >= threshold {
+        let step: u32 = if phase >= threshold + 256 { 24 } else { (phase >> 8).to_u32() }
         Sid.step(mut s, step)
-        remaining = remaining - step
+        phase = phase - threshold
     }
+    s.sample_phase = phase
     s.cycles = s.cycles.wrapping_add(delta.to_u64())
 }
 

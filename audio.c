@@ -1,20 +1,19 @@
 #include <pulse/simple.h>
 #include <pulse/error.h>
 #include <stddef.h>
+#include <stdint.h>
 
 
 void *audio_open(int rate) {
     pa_sample_spec ss = { PA_SAMPLE_S16LE, (unsigned)rate, 1 };
-    // maxlength 1 s (a 0 maxlength left a zero-length PipeWire buffer and
-    // silent output). tlength/prebuf/minreq must exceed one frame's drain
-    // (~1488 bytes) or pa_simple_write blocks until the sink consumes the
-    // buffer (~26 ms per write at 352 bytes), so gui_on's catch-up loop
-    // (frame_ns 16.7 ms) never breaks and ui.run never reads input. But
-    // they must stay small: at 17640 (200 ms) a full buffer makes every
-    // write block 200 ms, and the catch-up loop writes 12 frames per
-    // block, keeping the buffer full forever. 2940 bytes (33 ms) is just
-    // over one frame's drain: worst block ~40 ms, and the loop catches up.
-    pa_buffer_attr attr = { 88200, 2940, 2940, 2940 };
+    // All -1: the server picks a sensible (~2 s) buffer. The SID sample
+    // rate is exact (fractional phase accumulator in sid.blood), so
+    // production matches the 44,100 Hz sink and the buffer never fills;
+    // pa_simple_write then never blocks, and gui_on's catch-up loop
+    // always breaks. Fixed sizes failed: 352 bytes blocks ~26 ms per
+    // write, 2940/17640 fill from the old 44,513 Hz sample rate and then
+    // block forever.
+    pa_buffer_attr attr = { (uint32_t)-1, (uint32_t)-1, (uint32_t)-1, (uint32_t)-1 };
     int error = 0;
     void *h = pa_simple_new(NULL, "copper64", PA_STREAM_PLAYBACK,
                             NULL, "copper64 SID", &ss, NULL, &attr, &error);

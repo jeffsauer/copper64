@@ -141,9 +141,9 @@ pub fn Sid.write(mut s: Sid, reg: u8, value: u8, now: u64) {
         0x17 => {
             s.filter_resonance = value & 0xf0
             s.filter_mode = value & 0x07
-            s.filter_on = value & 0x08
         }
-        0x18 => s.filter_on = (s.filter_on & 0x08) | (value & 0x07)
+        // $18: bit 3 = filter on/off, bits 0-2 = voice select.
+        0x18 => s.filter_on = value
         _ => ()
     }
 }
@@ -265,8 +265,8 @@ priv fn Sid.step(mut s: Sid, cycles: u32) {
         let v = s.voices[vi]
         sum = sum + ((v.osc_out.to_u32() * v.env.to_u32()) >> 12).to_i32()
     }
-    let out: i32 = (sum - 2048) * 8
-    if s.filter_enabled && s.filter_cutoff != 0 {
+    let out: i32 = sum - 2048
+    if (s.filter_on & 0x10) != 0 {
         // resid 8580 two-integrator ladder (filter.h Filter::clock):
         // bandpass/lowpass integrators with resonance feedback. The
         // 6581 op-amp model is approximated by this linear form.

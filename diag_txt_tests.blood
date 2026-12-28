@@ -144,7 +144,7 @@ test "diag sid samples per frame" {
         if sample != 0 { nonzero = nonzero + 1 }
     }
     assert nonzero > 100
-    assert max_abs > 10000
+    assert max_abs > 1500
     }
 }
 
@@ -162,6 +162,30 @@ test "diag audio ffi writes" {
     assert AudioOut.audio_write(h, bytes, bytes.len()) == 0
     AudioOut.audio_close(h)
     }
+    }
+}
+
+test "diag sid lowercase load then run screen" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.load_prg(mut session, petcat_convert_file("examples/sidsound_lowercase.txt")?)?
+    for _ in 0..300 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    Keyboard.enqueue(mut session.c64.board.keyboard, "RUN\n")
+    for _ in 0..300 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    std.sys.Stdio.write_out("control=${session.c64.board.sid.voices[0].control} freq=${session.c64.board.sid.voices[0].freq}\n")?
+    for r in 0..25 {
+        std.sys.Stdio.write_out("ROW ${r}:")?
+        for c in 0..40 {
+            let b = Board.peek(session.c64.board, (0x0400 + r * 40 + c).to_u16())
+            std.sys.Stdio.write_out(" ${b}")?
+        }
+        std.sys.Stdio.write_out("\n")?
+    }
+    assert true
     }
 }
 
@@ -184,7 +208,7 @@ test "diag sid txt load then run" {
     let _ = C64.run_frame(mut session.c64)?
     let samples = C64.samples(session.c64)
     assert samples.len() > 500
-    assert max_abs > 8000
+    assert max_abs > 1500
     }
 }
 
@@ -224,6 +248,143 @@ test "diag frame duration" {
     // 10 frames must take < 10 * frame_ns (16715115) or gui_on's catch-up
     // loop never terminates.
     assert elapsed < 167151150
+    }
+}
+
+test "diag sid dump pulse samples" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert("10 S=54272\n20 POKE S+24,15: POKE S+5,97: POKE S+6,200: POKE S+2,128: POKE S+4,33\n30 POKE S,255: POKE S+1,255\n40 FOR X=0 TO 10000: NEXT\n"))?
+    for _ in 0..200 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    let samples = C64.samples(session.c64)
+    std.sys.Stdio.write_out("pulse samples len=${samples.len()} control=${session.c64.board.sid.voices[0].control} freq=${session.c64.board.sid.voices[0].freq} env=${session.c64.board.sid.voices[0].env} filter_on=${session.c64.board.sid.filter_on} cutoff=${session.c64.board.sid.filter_cutoff} lp=${session.c64.board.sid.filter_lp} bp=${session.c64.board.sid.filter_bp} hp=${session.c64.board.sid.filter_hp}\n")?
+    for i in 0..10 {
+        std.sys.Stdio.write_out("s[${i}]=${samples[i]}\n")?
+    }
+    for i in 700..737 {
+        std.sys.Stdio.write_out("s[${i}]=${samples[i]}\n")?
+    }
+    assert samples.len() > 500
+    }
+}
+
+test "diag rnd distribution" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert("10 X=0\n20 POKE 12288+X, INT(RND(X)*4)+1\n30 X=X+1\n40 IF X<256 GOTO 20\n"))?
+    for _ in 0..600 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    let counts: [u32; 5] = [0, 0, 0, 0, 0]
+    for i in 0..256 {
+        let v = Board.peek(session.c64.board, (12288 + i).to_u16())
+        if v >= 1 && v <= 4 {
+            counts[v.to_u64()] = counts[v.to_u64()] + 1
+        }
+    }
+    std.sys.Stdio.write_out("RND(n) pick counts: 1=${counts[1]} 2=${counts[2]} 3=${counts[3]} 4=${counts[4]}\n")?
+    assert true
+    }
+}
+
+test "diag sid control trace long" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert_file("examples/sidsound_lowercase.txt")?)?
+    for _ in 0..300 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    let last: u8 = 255
+    for f in 0..2000 {
+        let _ = C64.run_frame(mut session.c64)?
+        let c = session.c64.board.sid.voices[0].control
+        if c != last {
+            std.sys.Stdio.write_out("frame ${f} control=${c} freq=${session.c64.board.sid.voices[0].freq} ti=${Board.peek(session.c64.board, 0xa2)}\n")?
+            last = c
+        }
+    }
+    assert true
+    }
+}
+
+test "diag sid control trace load run" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.load_prg(mut session, petcat_convert_file("examples/sidsound_lowercase.txt")?)?
+    for _ in 0..300 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    Keyboard.enqueue(mut session.c64.board.keyboard, "RUN\n")
+    for _ in 0..300 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    let last: u8 = 255
+    for f in 0..2000 {
+        let _ = C64.run_frame(mut session.c64)?
+        let c = session.c64.board.sid.voices[0].control
+        if c != last {
+            std.sys.Stdio.write_out("frame ${f} control=${c} freq=${session.c64.board.sid.voices[0].freq} ti=${Board.peek(session.c64.board, 0xa2)}\n")?
+            last = c
+        }
+    }
+    assert true
+    }
+}
+
+test "diag sid control trace" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert_file("examples/sidsound_lowercase.txt")?)?
+    for _ in 0..300 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    let last: u8 = 255
+    for f in 0..200 {
+        let _ = C64.run_frame(mut session.c64)?
+        let c = session.c64.board.sid.voices[0].control
+        if c != last {
+            std.sys.Stdio.write_out("frame ${f} control=${c} freq=${session.c64.board.sid.voices[0].freq} ti=${Board.peek(session.c64.board, 0xa2)}\n")?
+            last = c
+        }
+    }
+    assert true
+    }
+}
+
+test "diag prg dump lowercase" {
+    provide { std.sys.Host } {
+    let prg = petcat_convert_file("examples/sidsound_lowercase.txt")?
+    std.sys.Stdio.write_out("lowercase prg len=${prg.len()}\n")?
+    for i in 0..prg.len() {
+        std.sys.Stdio.write_out("${prg[i]} ")?
+    }
+    std.sys.Stdio.write_out("\n")?
+    let prg2 = petcat_convert_file("examples/sidsound.txt")?
+    std.sys.Stdio.write_out("uppercase prg len=${prg2.len()}\n")?
+    for i in 0..prg2.len() {
+        std.sys.Stdio.write_out("${prg2[i]} ")?
+    }
+    std.sys.Stdio.write_out("\n")?
+    assert prg.len() == prg2.len()
+    }
+}
+
+test "diag ti advances" {
+    provide { std.sys.Host } {
+    let session = diag_session()?
+    Session.open_prg(mut session, petcat_convert_file("examples/sidsound_lowercase.txt")?)?
+    for _ in 0..160 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    let ti0 = Board.peek(session.c64.board, 0xa2)
+    for _ in 0..60 {
+        let _ = C64.run_frame(mut session.c64)?
+    }
+    let ti1 = Board.peek(session.c64.board, 0xa2)
+    std.sys.Stdio.write_out("TI after 160 frames=${ti0} after 220 frames=${ti1}\n")?
+    assert ti0 != ti1
     }
 }
 

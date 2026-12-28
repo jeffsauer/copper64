@@ -28,7 +28,7 @@ test "sid saw attack reaches full envelope" {
         let a = if sample < 0 { -(sample.to_i32()) } else { sample.to_i32() }
         if a > max_abs { max_abs = a }
     }
-    assert max_abs > 10000
+    assert max_abs > 1500
 }
 
 test "sid gate off releases envelope" {

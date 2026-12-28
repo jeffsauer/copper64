@@ -43,6 +43,9 @@ pub struct Sid {
     pub sample_phase: u64
     pub samples: Vec<i16>
     pub filter_state: i32
+    pub filter_bp: i32
+    pub filter_lp: i32
+    pub filter_hp: i32
 }
 
 pub fn Sid.new(model: SidModel) -> Sid {
@@ -63,6 +66,9 @@ pub fn Sid.new(model: SidModel) -> Sid {
         sample_phase: 0,
         samples: Vec.new<i16>(),
         filter_state: 0,
+        filter_bp: 0,
+        filter_lp: 0,
+        filter_hp: 0,
     }
 }
 
@@ -172,39 +178,53 @@ priv fn Sid.clock_delta(mut s: Sid, delta: u32) {
 }
 
 priv fn env_rate(rate: u8) -> u32 {
-    // SID rate table approximation: cycles per envelope step.
-    let table: [u32; 16] = [0x7ff, 0x3ff, 0x2ff, 0x1ff, 0x13f, 0x0ff, 0x07f, 0x05f, 0x03f, 0x01f, 0x00f, 0x007, 0x003, 0x001, 0x001, 0x000]
-    table[rate.to_u64() >> 4]
+    // resid rate_counter_period: cycles per envelope step, indexed by the
+    // rate nibble (0 = fastest, 15 = slowest). The old table was inverted
+    // and indexed by the whole AD/SR byte.
+    let table: [u32; 16] = [8, 31, 62, 94, 148, 219, 266, 312, 391, 976, 1953, 3125, 3906, 11719, 19531, 31250]
+    table[(rate & 0x0f).to_u64()]
+}
+
+priv fn exp_period(env: u16) -> u32 {
+    // resid exponential decay divider for decay/release: the envelope
+    // counter steps only every exp_period rate-counter steps, at env
+    // values 255/93/54/26/14/6.
+    if env > 255 { 1 } else if env > 93 { 2 } else if env > 54 { 4 } else if env > 26 { 8 } else if env > 14 { 16 } else if env > 6 { 30 } else { 1 }
 }
 
 priv fn Sid.step(mut s: Sid, cycles: u32) {
     for _ in 0..cycles {
+        let prev_overflowed: bool = false
         for vi in 0..3 {
             let v = s.voices[vi]
             let prev_osc = v.osc
             v.osc = (v.osc + v.freq.to_u32()) & 0xffffff
             let overflowed = v.osc < prev_osc
-            if overflowed && (v.control & 0x10) != 0 {
-                // ring modulation: reset osc when other voice overflows
+            // Sync (control bit 0x02): reset this oscillator when the
+            // previous voice overflows (resid sync source = previous voice).
+            if vi > 0 && prev_overflowed && (v.control & 0x02) != 0 {
                 v.osc = 0
             }
-            // envelope
+            prev_overflowed = overflowed
+            // envelope: attack = AD high nibble, decay = AD low nibble,
+            // sustain = SR high nibble, release = SR low nibble.
             v.env_counter = v.env_counter + 1
             let rate = match v.env_state {
-                1 => env_rate(v.ad),
-                2 => env_rate(v.ad >> 4),
-                3 => env_rate(v.sr),
-                4 => env_rate(v.sr >> 4),
+                1 => env_rate(v.ad >> 4),
+                2 => env_rate(v.ad),
+                3 => 0,
+                4 => env_rate(v.sr),
                 _ => 0
             }
-            if rate == 0 || v.env_counter >= rate {
+            let period = if v.env_state == 2 || v.env_state == 4 { rate * exp_period(v.env) } else { rate }
+            if rate != 0 && v.env_counter >= period {
                 v.env_counter = 0
                 match v.env_state {
                     1 => {
                         if v.env < 0xfff { v.env = v.env + 1 } else { v.env_state = 2 }
                     }
                     2 => {
-                        let sustain = ((v.sr & 0x0f).to_u16()) << 8
+                        let sustain = ((v.sr >> 4).to_u16()) << 8
                         if v.env > sustain { v.env = v.env - 1 } else { v.env_state = 3 }
                     }
                     3 => ()
@@ -214,44 +234,55 @@ priv fn Sid.step(mut s: Sid, cycles: u32) {
                     _ => ()
                 }
             }
-            v.osc_out = Sid.waveform(v)
+            v.osc_out = Sid.waveform(v, overflowed)
             s.voices[vi] = v
         }
     }
     // generate one sample per step chunk (resampling approximation)
-    let mix: i32 = 0
+    // resid sums the three 12-bit voice outputs and amplifies by 3;
+    // Blood's old (amp-2048)/3 mix capped the output at ±2048.
+    let sum: i32 = 0
     for vi in 0..3 {
         let v = s.voices[vi]
-        let amp = ((v.osc_out.to_u32() * v.env.to_u32()) >> 12).to_i32()
-        mix = mix + amp - 2048
+        sum = sum + ((v.osc_out.to_u32() * v.env.to_u32()) >> 12).to_i32()
     }
-    let out: i32 = mix / 3
+    let out: i32 = ((sum - 6144) * 16) / 3
     if s.filter_enabled && s.filter_cutoff != 0 {
-        let alpha = (s.filter_cutoff.to_u32() * 44100 / 1000000).to_i32()
-        let a = if alpha < 1 { 1 } else if alpha > 256 { 256 } else { alpha }
-        s.filter_state = s.filter_state + ((out - s.filter_state) * a / 256)
-        out = s.filter_state
+        // resid 8580 two-integrator ladder (filter.h Filter::clock):
+        // bandpass/lowpass integrators with resonance feedback. The
+        // 6581 op-amp model is approximated by this linear form.
+        let w0: i32 = (82355 * (s.filter_cutoff.to_i32() + 1)) >> 11
+        let d_bp = (w0 * (s.filter_hp >> 4)) >> 16
+        let d_lp = (w0 * (s.filter_bp >> 4)) >> 16
+        s.filter_bp = s.filter_bp - d_bp
+        s.filter_lp = s.filter_lp - d_lp
+        let res: i32 = (s.filter_resonance.to_i32() >> 4) + 1
+        s.filter_hp = (s.filter_bp * res / 8) - s.filter_lp - out
+        out = if (s.filter_mode & 0x01) != 0 { s.filter_lp } else if (s.filter_mode & 0x02) != 0 { s.filter_bp } else { s.filter_hp }
     }
     let sample: i16 = if out > 32767 { 32767 } else if out < -32768 { -32768 } else { out.to_i16() }
     s.samples.push(sample)
 }
 
-priv fn Sid.waveform(v: Voice) -> u16 {
+priv fn Sid.waveform(v: Voice, overflowed: bool) -> u16 {
+    // Control bits (resid): 0x40 noise, 0x20 pulse, 0x10 sawtooth,
+    // 0x08 triangle, 0x04 ring mod, 0x02 sync, 0x01 gate. Priority:
+    // noise > pulse > saw > ring > triangle.
     let control = v.control
-    if (control & 0x80) != 0 {
+    if (control & 0x40) != 0 {
         // noise: LFSR from osc bits
         let n = ((v.osc >> 16) & 0x7f) ^ ((v.osc >> 8) & 0x7f)
         if (n & 1) != 0 { 0xfff } else { 0 }
-    } else if (control & 0x40) != 0 {
-        // pulse
-        let threshold = v.pulse_width << 4
-        if (v.osc & 0xffffff) < threshold.to_u32() { 0xfff } else { 0 }
     } else if (control & 0x20) != 0 {
-        // sawtooth
-        (v.osc >> 8).to_u16()
+        // pulse: high while the top 12 bits of the accumulator are
+        // below the pulse width (resid: (accumulator >> 12) >= pw).
+        if (v.osc >> 12) < v.pulse_width.to_u32() { 0xfff } else { 0 }
     } else if (control & 0x10) != 0 {
-        // ring: use osc_out of sync source (approximate with triangle)
-        Sid.triangle(v.osc)
+        ((v.osc >> 8) & 0xfff).to_u16()
+    } else if (control & 0x04) != 0 {
+        // ring mod: triangle inverted when this oscillator overflows.
+        let t = Sid.triangle(v.osc)
+        if overflowed { 0xfff - t } else { t }
     } else if (control & 0x08) != 0 {
         Sid.triangle(v.osc)
     } else {

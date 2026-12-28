@@ -15,6 +15,22 @@ test "sid triangle voice produces samples" {
     assert Sid.samples(sid).len() == 39
 }
 
+test "sid saw attack reaches full envelope" {
+    let sid = Sid.new(.Mos6581)
+    Sid.write(mut sid, 0x00, 0x00, 0)
+    Sid.write(mut sid, 0x01, 0xc8, 0)
+    Sid.write(mut sid, 0x04, 0x11, 0)
+    Sid.write(mut sid, 0x05, 0x61, 0)
+    Sid.write(mut sid, 0x06, 0xc8, 0)
+    Sid.process_vsync(mut sid, 200000)
+    let max_abs: i32 = 0
+    for sample in Sid.samples(sid) {
+        let a = if sample < 0 { -(sample.to_i32()) } else { sample.to_i32() }
+        if a > max_abs { max_abs = a }
+    }
+    assert max_abs > 10000
+}
+
 test "sid gate off releases envelope" {
     let sid = Sid.new(.Mos8580)
     Sid.write(mut sid, 0x04, 0x21, 0)

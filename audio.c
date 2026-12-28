@@ -2,9 +2,10 @@
 #include <pulse/error.h>
 #include <stddef.h>
 
+
 void *audio_open(int rate) {
     pa_sample_spec ss = { PA_SAMPLE_S16LE, (unsigned)rate, 1 };
-    pa_buffer_attr attr = { 0, 0, 0, 1 };
+    pa_buffer_attr attr = { 88200, 17640, 17640, 17640 };
     int error = 0;
     void *h = pa_simple_new(NULL, "copper64", PA_STREAM_PLAYBACK,
                             NULL, "copper64 SID", &ss, NULL, &attr, &error);

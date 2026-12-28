@@ -22,10 +22,11 @@ pub struct Voice {
     pub env_state: u8
     pub env_counter: u32
     pub osc_out: u16
+    pub noise_reg: u32
 }
 
 pub fn Voice.new() -> Voice {
-    Voice { freq: 0, pulse_width: 0, control: 0, ad: 0, sr: 0, osc: 0, env: 0, env_state: 0, env_counter: 0, osc_out: 0 }
+    Voice { freq: 0, pulse_width: 0, control: 0, ad: 0, sr: 0, osc: 0, env: 0, env_state: 0, env_counter: 0, osc_out: 0, noise_reg: 0x7ffffe }
 }
 
 pub struct Sid {
@@ -41,6 +42,7 @@ pub struct Sid {
     pub sampling_method: SamplingMethod
     pub cycles: u64
     pub sample_phase: u64
+    pub sample_carry: u64
     pub samples: Vec<i16>
     pub filter_state: i32
     pub filter_bp: i32
@@ -64,6 +66,7 @@ pub fn Sid.new(model: SidModel) -> Sid {
         sampling_method: .ResampleFast,
         cycles: 0,
         sample_phase: 0,
+        sample_carry: 0,
         samples: Vec.new<i16>(),
         filter_state: 0,
         filter_bp: 0,
@@ -168,11 +171,21 @@ priv fn Sid.clock_delta(mut s: Sid, delta: u32) {
     // stepping 23 or 24 cycles so the long-term rate is exact.
     let threshold: u64 = (s.clock_freq.to_u64() << 8) / s.sample_freq.to_u64()
     let phase: u64 = s.sample_phase + (delta.to_u64() << 8)
+    // Each sample consumes exactly `threshold` units (one sample interval,
+    // 23.20 cycles). Stepping 24 cycles while subtracting only threshold
+    // (the old code) advanced the voices 737*24 = 17,688 cycles per
+    // 17,095-cycle frame: SID ran 3.5% sharp. Step 23 cycles and let a
+    // fractional carry (threshold - 23<<8 = 50 units/sample) promote
+    // every ~6th iteration to 24 cycles, so the long-term step average
+    // is exactly threshold/256 cycles.
+    let carry: u64 = s.sample_carry
     while phase >= threshold {
-        let step: u32 = if phase >= threshold + 256 { 24 } else { (phase >> 8).to_u32() }
+        carry = carry + (threshold - (23 << 8))
+        let step: u32 = if carry >= 256 { carry = carry - 256; 24 } else { 23 }
         Sid.step(mut s, step)
         phase = phase - threshold
     }
+    s.sample_carry = carry
     s.sample_phase = phase
     s.cycles = s.cycles.wrapping_add(delta.to_u64())
 }
@@ -234,6 +247,12 @@ priv fn Sid.step(mut s: Sid, cycles: u32) {
                     _ => ()
                 }
             }
+            if (v.control & 0x40) != 0 {
+                // noise LFSR (resid): shift left, new bit 0 = inverted
+                // bit 17.
+                let bit0 = (~v.noise_reg >> 17) & 1
+                v.noise_reg = ((v.noise_reg << 1) | bit0) & 0x7fffff
+            }
             v.osc_out = Sid.waveform(v, overflowed)
             s.voices[vi] = v
         }
@@ -246,7 +265,7 @@ priv fn Sid.step(mut s: Sid, cycles: u32) {
         let v = s.voices[vi]
         sum = sum + ((v.osc_out.to_u32() * v.env.to_u32()) >> 12).to_i32()
     }
-    let out: i32 = ((sum - 6144) * 16) / 3
+    let out: i32 = (sum - 2048) * 8
     if s.filter_enabled && s.filter_cutoff != 0 {
         // resid 8580 two-integrator ladder (filter.h Filter::clock):
         // bandpass/lowpass integrators with resonance feedback. The
@@ -270,9 +289,10 @@ priv fn Sid.waveform(v: Voice, overflowed: bool) -> u16 {
     // noise > pulse > saw > ring > triangle.
     let control = v.control
     if (control & 0x40) != 0 {
-        // noise: LFSR from osc bits
-        let n = ((v.osc >> 16) & 0x7f) ^ ((v.osc >> 8) & 0x7f)
-        if (n & 1) != 0 { 0xfff } else { 0 }
+        // noise: resid set_noise_output assembles 12 bits from the
+        // shift register (bits 20/18/14/11/9/5/2/0).
+        let n = v.noise_reg
+        (((n & 0x100000) >> 9) | ((n & 0x040000) >> 8) | ((n & 0x004000) >> 5) | ((n & 0x000800) >> 3) | ((n & 0x000200) >> 2) | ((n & 0x000020) << 1) | ((n & 0x000004) << 3) | ((n & 0x000001) << 4)).to_u16()
     } else if (control & 0x20) != 0 {
         // pulse: high while the top 12 bits of the accumulator are
         // below the pulse width (resid: (accumulator >> 12) >= pw).
@@ -291,7 +311,10 @@ priv fn Sid.waveform(v: Voice, overflowed: bool) -> u16 {
 }
 
 priv fn Sid.triangle(osc: u32) -> u16 {
-    let top = osc & 0x8000
+    // resid: ((accumulator ^ -!!msb) >> 11) & 0xffe, msb = bit 23.
+    // Testing bit 15 made the triangle flip every 2^15 cycles instead
+    // of 2^24, so at high freq the samples caught only the extremes.
+    let top = osc & 0x800000
     let val = (osc >> 8) & 0xfff
     if top != 0 { (0xfff - val).to_u16() } else { val.to_u16() }
 }
